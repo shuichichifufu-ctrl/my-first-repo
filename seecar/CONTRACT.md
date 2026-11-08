@@ -276,3 +276,10 @@ Net.isHost; Net.connected
 - **World**：`load(map, {..., speed:'slow'|'normal'|'fast'})`（既定 normal）。`World.SPEED_MUL={slow:1,normal:1.25,fast:1.5}` を SPEED・AIR_SPEED・DA_SPEED に掛ける（CPU も）。カメラは `World.CAMERAS=['め','おいかけ','みわたし','そら']`（0〜3）、`cycleCamera` は 0→1→2→3→0。`'cam'` イベントは `(top, camMode)`、top は そら(3) と開始演出だけ true。`'overGem'(ti)`：自分が地上で、まだ誰も取っていない宝石の真上のマスに入るたびに1回。world が pinpin を鳴らす。おいかけのカメラは真後ろ（CHASE_SIDE=0）。
 - **MapGen**：`presets` の要素は `{id,title,reading,kind,meaning?}`。kind は `yoji|kotowaza|eigo|illust`（19/14/12/6）。meaning は eigo だけ。見本の地図は正方形とは限らない（例 188×86、マス数は 16384 以下）。絵の読み込みは「画素数 64×64 以下・長い辺 96 以下」。
 - **UI**：設定 `{swipeRev:true, binary:false, level:'normal', palette:0, search:'sonar', speed:'normal', bgm:'genki', v:10}`。v のない古い保存は swipeRev・search を新しい既定にする。ホストの speed は `map` の通信に入れて、両方が同じ速さ。曲はそれぞれの端末の設定。スワイプは 4:3 の上下の帯（#worldbox）でも効き、画面の横幅の 1/3 で 90 度。
+
+## 第6期の追加（v11.0、SPEC6.md）
+
+- **Sfx**：曲に `wakuwaku`（新しい既定・タイトルにも使う）`kakkoii` `shissou` を追加。`PLAY_TRACKS` は7曲（wakuwaku, genki, kakkoii, shissou, yukai, nonbiri, iyashi）。`bgm('title')` は残るが UI は使わない。
+- **World**：`CAMERAS=['おいかけ','みわたし','そら']`（0〜2）、め は削除。おいかけは移動・掘る間ずっと真うしろ（atkK 削除、回りこみは 0.2 秒で戻る）。ジャンプドリル：まずジャンプと同じ高さへ跳び、すすむ（か走っている）なら前へ約2マス。着地まで押せば掘る、離せば掘らずに着地。CPU のジャンプも短押しのジャンプドリル。`setSafeArea({left,right,top,bottom})`（0〜0.45）で そら・開始演出の地図を残りの四角に収める。
+- **MapGen**：kind は `yoji|kotowaza|eigo|rekishi`（19/14/12/15、illust 削除）。全見本に meaning。れきしは地図に かな＋年号。`pickSeries(kind,n,rnd?)`、`KINDS`。宝石は「高さ2以上のすべてのマス」から一様にランダム（宝石どうし3マス以上、スタートから離す、1つのモードの道のりをそろえる）。床に置く `opts.gemPool:'all'` もあるが World 側が未対応。
+- **UI**：設定 `v:11`（v<11 は bgm を wakuwaku に）、`rounds`（1/3/5/10）を保存。連戦は状態 `total` で合計（〜かい）。通信は `{t:'series',ids,n}`、`map` に `si` と `meaning` を足す。プレイ上部に意味の帯、タイムはホームの下、ジャンプボタン削除（スペースキーもジャンプドリル）、すすむ 90%、そら用に setSafeArea を呼ぶ。

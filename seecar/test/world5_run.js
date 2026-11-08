@@ -15,6 +15,13 @@ const E = Math.PI / 2; // heading：0=北(-z)、-E=東(+x)
   const dbg = () => ev(() => World._debug());
   const step = (n, dt) => ev(([n, dt]) => World._step(n, dt), [n, dt || 1 / 30]);
   await wait(1200);
+  // 第6期：視点が3つになり おいかけ＝0。開始演出を飛ばして おいかけ にする（world4_test.html の loadMap は 1 にしていた）
+  await page.evaluate(() => { const L0 = window.loadMap; window.loadMap = function (m, opts) {
+    resetEvents();
+    World.load(m, Object.assign({ myIndex: 0, players: [{ palette: 0 }, { palette: 1 }], net: false, mode: 'solo', search: 'light', speed: 'slow' }, opts || {}));
+    World.setCamera(1); World.setCamera(0); World._step(30);
+    if (!(opts && opts.stayFrozen)) World.go();
+  }; });
   await ev(() => {
     World._manual(true);
     window.overLog = [];
@@ -155,33 +162,33 @@ const E = Math.PI / 2; // heading：0=北(-z)、-E=東(+x)
     await ev(() => { window.autoAward = true; });
   }
 
-  // ---------- 5. 視点 0〜3（みわたし） ----------
+  // ---------- 5. 視点 0〜2（第6期：め をなくした。0 おいかけ・1 みわたし・2 そら） ----------
   await ev(() => { const m = MapGen.fromPreset('ie', { treasureCount: 1 }); window.mIe = m; loadMap(m, { search: 'sonar' }); camLog.length = 0; });
   {
     const seq = await ev(() => { World.setCamera(0); const s = [World.camera]; for (let k = 0; k < 5; k++) s.push(World.cycleCamera()); return s; });
-    ok('cycleCamera：0→1→2→3→0→1・World.camera は 0〜3', seq.join() === '0,1,2,3,0,1', seq.join());
-    ok('World.CAMERAS = め・おいかけ・みわたし・そら', (await ev(() => World.CAMERAS.join())) === 'め,おいかけ,みわたし,そら');
+    ok('cycleCamera：0→1→2→0→1→2・World.camera は 0〜2（第6期）', seq.join() === '0,1,2,0,1,2', seq.join());
+    ok('World.CAMERAS = おいかけ・みわたし・そら（第6期）', (await ev(() => World.CAMERAS.join())) === 'おいかけ,みわたし,そら');
     // 各視点に落ち着いたあと
     const view = {};
-    for (const c of [0, 1, 2, 3]) {
+    for (const c of [0, 1, 2]) {
       await ev((c) => { World.setCamera(c); }, c); await step(45);
       view[c] = await ev(() => { const o = World._orient(); const d = World._debug(); return { o, vis: d.markers, cam: d.cam, meVis: o.vis }; });
     }
-    const w = view[2].o, dx = w.x - w.camPos[0], dz = w.z - w.camPos[2], hd = Math.hypot(dx, dz), dy = w.camPos[1] - (await ev(() => World._debug().me.y));
+    const w = view[1].o, dx = w.x - w.camPos[0], dz = w.z - w.camPos[2], hd = Math.hypot(dx, dz), dy = w.camPos[1] - (await ev(() => World._debug().me.y));
     const elev = Math.atan2(dy, hd) * 180 / Math.PI, dist = Math.hypot(hd, dy);
     const yawErr = Math.abs(Math.atan2(w.cam[0], w.cam[1]) - Math.atan2(w.heading[0], w.heading[1])) * 180 / Math.PI;
     ok('みわたし：シーカーを見る仰角 50〜60°・距離 9〜12 マス・向きは heading', elev >= 50 && elev <= 60 && dist >= 9 && dist <= 12 && yawErr < 1, `仰角 ${elev.toFixed(1)}° 距離 ${dist.toFixed(2)} 向きのずれ ${yawErr.toFixed(2)}°`);
-    ok('シーカーのモデルが見えないのは「め」だけ', !view[0].meVis && view[1].meVis && view[2].meVis && view[3].meVis, [0, 1, 2, 3].map((c) => view[c].meVis).join());
+    ok('シーカーのモデルは どの視点でも見える（第6期：め をなくした）', view[0].meVis && view[1].meVis && view[2].meVis, [0, 1, 2].map((c) => view[c].meVis).join());
     // みわたしは heading に従う（スワイプで回る）
-    await ev(() => { World.setCamera(2); World._step(40); World.swipeTurn(0.25); World._step(20); });
+    await ev(() => { World.setCamera(1); World._step(40); World.swipeTurn(0.25); World._step(20); });
     const w2 = await ev(() => World._orient());
     const yawErr2 = Math.abs(Math.atan2(w2.cam[0], w2.cam[1]) - Math.atan2(w2.heading[0], w2.heading[1])) * 180 / Math.PI;
     ok('みわたし：スワイプで回ると カメラも heading に付いてくる', yawErr2 < 1, yawErr2.toFixed(2) + '°');
     const cl = await ev(() => camLog.slice());
-    ok("'cam'(top) は そら（3）でだけ true", cl.some((c) => c[0] === true && c[1] === 3) && cl.every((c) => c[0] !== true || c[1] === 3 || c[1] === 1), JSON.stringify(cl));
+    ok("'cam'(top) は そら（2）でだけ true（第6期）", cl.some((c) => c[0] === true && c[1] === 2) && cl.every((c) => c[0] !== true || c[1] === 2 || c[1] === 0), JSON.stringify(cl));
     // 切りかえは なめらか（1コマで大きく飛ばない）
     let jumps = [];
-    for (const [a, b] of [[1, 2], [2, 3], [3, 2], [2, 0], [0, 1], [3, 0], [1, 3]]) {
+    for (const [a, b] of [[0, 1], [1, 2], [2, 1], [1, 0], [2, 0], [0, 2]]) {
       await ev(([a]) => { World.setCamera(a); World._step(60); }, [a]);
       const ps = await ev(([b]) => { World.setCamera(b); const out = []; for (let k = 0; k < 40; k++) { World._step(1, 1 / 30); const o = World._orient(); out.push(o.camPos); } return out; }, [b]);
       let mx = 0; for (let k = 1; k < ps.length; k++) mx = Math.max(mx, Math.hypot(ps[k][0] - ps[k - 1][0], ps[k][1] - ps[k - 1][1], ps[k][2] - ps[k - 1][2]));
@@ -191,13 +198,13 @@ const E = Math.PI / 2; // heading：0=北(-z)、-E=東(+x)
     }
     ok('視点の切りかえは なめらか（1/30秒あたりの移動の最大が、動く距離全体の12%以下）', true, jumps.join(' '));
     // スクリーンショット：みわたし（実際の描画ループ）
-    await ev(() => { loadMap(mIe, { search: 'light' }); World.setCamera(2); World._step(40); });
+    await ev(() => { loadMap(mIe, { search: 'light' }); World.setCamera(1); World._step(40); });
     await wait(1500); await page.screenshot({ path: SHOT + 'miwatashi.png' });
     await ev(() => { World.press('fwd', true); World._step(30); World.press('fwd', false); World._step(5); });
     await wait(1200); await page.screenshot({ path: SHOT + 'miwatashi_moved.png' });
-    await ev(() => { World.setCamera(3); World._step(40); });
+    await ev(() => { World.setCamera(2); World._step(40); });
     await wait(1200); await page.screenshot({ path: SHOT + 'sora.png' });
-    await ev(() => World.setCamera(1));
+    await ev(() => World.setCamera(0));
   }
 
   // ---------- 6. overGem（宝石の真上でピンピンピン） ----------

@@ -2,7 +2,7 @@
 ################################################################################
 ##                                                                            ##
 ##   © 2026 ニルナーリ博士とヤクナーリくんのツールキッチン                     ##
-##   見つけて！PixSee  v10.0                                                   ##
+##   見つけて！PixSee  v11.0                                                   ##
 ##                                                                            ##
 ################################################################################
 -->
@@ -25,6 +25,8 @@
 <div id="app">
   <!-- 3D の絵は ステージの外に置き、画面いっぱいに描く（4:3 の iPad でも上下に帯が出ない。中央の 16:9 は ステージと同じ見え方） -->
   <div id="worldbox"></div>
+  <!-- タイトルの 光のすじ：ステージの 外（スマホの 横の あき・4:3 の 上下）まで つづくよう #app に おく（タイトルの ときだけ） -->
+  <div class="trays" aria-hidden="true"></div>
   <div id="stage">
     <!-- ===== H02. 背景：ブロック世界のジオラマ（空・雲・浮かぶブロックの島。ui.js が SVG を入れる） ===== -->
     <div id="bg" aria-hidden="true">
@@ -50,21 +52,21 @@
             <li>「すすむ」で まえへ。がめんを よこに なぞると むきが かわるよ</li>
             <li>「そら」で ちず ぜんたいを みて、ソナーで たからの ほうこうを たしかめよう</li>
             <li>ドリルで ブロックを ほって、たからを みつけよう</li>
-            <li>「ジャンプドリル」で ジャンプしながら したへ ほりすすめるよ</li>
+            <li>「ジャンプドリル」を みじかく おすと ジャンプ、ながく おすと したへ ほりすすめるよ</li>
           </ul>
         </div>
       </div>
       <button type="button" id="bootbtn" class="btn btn-primary btn-boot" disabled tabindex="-1"><span id="bootbtn-t">じゅんびちゅう...</span></button>
     </section>
 
-    <!-- ===== H04. 画面2 タイトル（左上 歯車の「せってい」・大きなロゴ（上の中央〜まん中）・記録・下の中央「はじめる」（#nav）・左右の島のシーカー・最下段の署名と版） ===== -->
+    <!-- ===== H04. 画面2 タイトル（左上 歯車の「せってい」・光のすじと ただよう 星や宝石・かたむいた ロゴ（左）・大きな ピクシー（右）・下の中央「はじめる」（#nav）・最下段の署名と版）
+         絵は すべて CSS と ui.js の SVG で かく（よその ゲームの 絵・ロゴは つかわない）。きろく（くらべっこ）は タイトルに 出さない ===== -->
     <section id="title" class="screen">
+      <div class="tdeco" id="tdeco" aria-hidden="true"></div>
       <button type="button" id="gear" class="gearbtn" tabindex="-1" aria-label="せってい"><i></i><span>せってい</span></button>
-      <div class="titlelogo" data-logo="1"></div>
-      <div class="isle-hero l" id="hero-l"></div>
-      <div class="isle-hero r" id="hero-r"></div>
-      <div id="recchip" class="recchip"></div>
-      <div class="footrow"><span class="copy">© 2026 ニルナーリ博士とヤクナーリくんのツールキッチン</span><span class="ver">v10.0</span></div>
+      <div class="tlogo" id="tlogo" role="img" aria-label="見つけて！PixSee"></div>
+      <div class="tpixie" id="tpixie" aria-hidden="true"><i class="tp-glow"></i><div class="tp-isle" id="tp-isle"></div><i class="tp-shadow"></i><div class="tp-float"><div class="tp-body" id="tp-body"></div></div></div>
+      <div class="footrow"><span class="copy">© 2026 ニルナーリ博士とヤクナーリくんのツールキッチン</span><span class="ver">v11.0</span></div>
     </section>
 
     <!-- ===== H05. 画面3 設定・選択（あそびかた・だれと・むずかしさ・ちず・つうしん・せってい） ===== -->
@@ -115,11 +117,10 @@
         <div class="srow">
           <div class="setcard" data-card="bgm">
             <div class="sc-head"><i class="sc-ico" data-ico="music"></i><span>おんがく</span></div>
-            <div class="seg four" id="seg-bgm"></div>
-            <div class="sc-hint" id="hint-bgm"></div>
+            <div class="seg seven" id="seg-bgm"></div>
           </div>
           <div class="setcard" data-card="binary">
-            <div class="sc-head"><i class="sc-ico" data-ico="bw"></i><span>えを しろくろに する</span></div>
+            <div class="sc-head"><i class="sc-ico" data-ico="bw"></i><span>えを しろくろに</span></div>
             <div class="seg"><button type="button" data-set="binary" data-val="1" tabindex="-1">する</button><button type="button" data-set="binary" data-val="0" tabindex="-1">しない</button></div>
             <div class="sc-hint" id="hint-binary"></div>
           </div>
@@ -157,21 +158,20 @@
       </div>
     </section>
 
-    <!-- ===== H06. 画面4 プレイ（ソナー・時間とかず・カメラ・操作ボタン・擬音・カウントダウン・獲得宣言） ===== -->
+    <!-- ===== H06. 画面4 プレイ（上の帯：ことばと いみ・ソナー・右の列：ホーム→タイム→視点→ドリルアタック→ジャンプドリル・左下 すすむ・擬音・カウントダウン・獲得宣言） ===== -->
     <section id="play" class="screen">
       <div id="swipe"></div>
       <div id="sonar"><canvas id="sonar-cv" width="288" height="288"></canvas></div>
+      <div id="band" aria-live="polite"><p class="bd-in"><b id="bd-t"></b><small id="bd-y"></small><span class="bd-c">：</span><span id="bd-m"></span></p></div>
+      <div id="timer"><i data-ico="clock"></i><b id="t-val">10:00</b></div>
       <div id="hud">
-        <div id="timer"><i data-ico="clock"></i><b id="t-val">10:00</b></div>
         <div id="scorebar"><span class="sb me"><i data-ico="gem"></i>きみ <b id="s-me">0</b>こ</span><span class="sb op"><i data-ico="gem"></i><span id="s-op-n">あいて</span> <b id="s-op">0</b>こ</span></div>
       </div>
-      <div id="maptag"><b id="pt-title"></b><small id="pt-yomi"></small></div>
       <div id="notice"></div>
       <div id="tip"><i data-ico="swipe"></i><span>ゆびを よこに うごかすと むきが かわるよ</span></div>
       <div class="onozone" id="ono-l"></div>
       <div class="onozone" id="ono-r"></div>
       <button type="button" id="fwd" class="ctl" data-act="fwd" tabindex="-1"><i data-ico="fwd"></i><span>すすむ</span></button>
-      <button type="button" id="b-jump" class="ctl act" data-act="jump" tabindex="-1"><i data-ico="jump"></i><span>ジャンプ</span></button>
       <button type="button" id="b-attack" class="ctl act" data-act="drillAttack" tabindex="-1"><i data-ico="attack"></i><span>ドリル<br>アタック</span></button>
       <button type="button" id="b-jd" class="ctl act" data-act="jumpDrill" tabindex="-1"><i data-ico="jumpdrill"></i><span>ジャンプ<br>ドリル</span></button>
       <button type="button" id="cam" tabindex="-1"><i id="cam-ico"></i><span id="cam-label">おいかけ</span><span id="cam-dots" aria-hidden="true"></span></button>
@@ -196,6 +196,14 @@
         <div class="endrec" id="end-rec"></div>
       </div>
       <div class="endpic"><img id="end-pic" alt=""><div class="endmap"><span class="endtitle" id="end-title"></span><span class="endyomi" id="end-yomi"></span></div></div>
+    </section>
+
+    <!-- ===== H07b. 連戦の ごうけい（「〜かい」で 出す。勝ち負けの ことばは つかわない） ===== -->
+    <section id="total" class="screen">
+      <div class="tot-head" id="tot-head"></div>
+      <div class="tot-team" id="tot-team"></div>
+      <div class="tot-line" id="tot-line"></div>
+      <div class="tot-rounds" id="tot-rounds"></div>
     </section>
 
     <!-- ===== H08. 画面6 Quit ===== -->

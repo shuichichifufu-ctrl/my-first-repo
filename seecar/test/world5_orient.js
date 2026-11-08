@@ -11,6 +11,13 @@ const deg = (a, b) => { let d = Math.atan2(a[0], a[1]) - Math.atan2(b[0], b[1]);
   const { browser, page, errors } = await openPage('C:/Users/s9h0u/.claude/my-first-repo/seecar/test/world4_test.html', { viewport: { width: 1024, height: 576 } });
   const ev = (fn, arg) => page.evaluate(fn, arg);
   await wait(1200);
+  // 第6期：視点が3つになり おいかけ＝0。開始演出を飛ばして おいかけ にする（world4_test.html の loadMap は 1 にしていた）
+  await page.evaluate(() => { const L0 = window.loadMap; window.loadMap = function (m, opts) {
+    resetEvents();
+    World.load(m, Object.assign({ myIndex: 0, players: [{ palette: 0 }, { palette: 1 }], net: false, mode: 'solo', search: 'light', speed: 'slow' }, opts || {}));
+    World.setCamera(1); World.setCamera(0); World._step(30);
+    if (!(opts && opts.stayFrozen)) World.go();
+  }; });
   await ev(() => World._manual(true));
   const E = Math.PI / 2;
   // 2秒「すすむ」を押して、最後の 1.5 秒の向きの差を見る（最初の 0.5 秒はカメラが戻る時間）

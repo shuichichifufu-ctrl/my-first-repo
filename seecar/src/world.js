@@ -1,5 +1,5 @@
 /* world.js — 3Dの世界（地形・シーカー・操作・カメラ・掘る演出・宝石・CPU）
-   「見つけて！PixSee」v10.0（第5期）。公開するのは window.World だけ。THREE は r128 のグローバルを使う。
+   「見つけて！PixSee」v11.0（第6期：視点3つ・ジャンプドリルがジャンプの役も持つ・setSafeArea）。公開するのは window.World だけ。THREE は r128 のグローバルを使う。
    シーカーの3Dモデルは seeker.js の window.SeekerModel（無いときは箱で代用して止まらない）。
    宝石の種類は mapgen.js の MapGen.GEMS（無いときはこのファイルの GEM_TABLE）。 */
 (function () {
@@ -47,8 +47,8 @@
   var PITCH_MAX = 1;      // 視点の上下（-1〜+1）
   var INTRO_HOLD = 2.0, INTRO_MOVE = 1.8; // 開始演出：真上から2秒見せて、斜め後ろへ寄せる
   var CAM_BLEND = 0.9;
-  // 視点（第5期 4b）：0 め、1 おいかけ、2 みわたし（新しい）、3 そら（真上）。cycleCamera は 0→1→2→3→0
-  var CAM_EYE = 0, CAM_CHASE = 1, CAM_WIDE = 2, CAM_TOP = 3, CAM_N = 4;
+  // 視点（第6期）：0 おいかけ、1 みわたし、2 そら（真上）。cycleCamera は 0→1→2→0（「め」＝主観はなくした）
+  var CAM_CHASE = 0, CAM_WIDE = 1, CAM_TOP = 2, CAM_N = 3;
   var DEBRIS_MAX = 600, PUFF_MAX = 96;
   // ---- 宝石 ----
   var GEM_R = 0.34;            // 宝石の大きさ
@@ -457,10 +457,11 @@
     level: null, // 地図ごとに作った物
     myIndex: 0, players: [], net: false, isHost: true, mode: 'solo', search: 'light', speed: 'normal', speedMul: SPEED_MUL.normal, overTi: -1,
     me: null, cpu: null, remotes: {}, held: {}, tapQ: {},
-    camMode: 1, camBlendT: 1, camFrom: null, chaseLift: 0, camY: 0, intro: null, topFlag: null,
+    camMode: CAM_CHASE, camBlendT: 1, camFrom: null, chaseLift: 0, camY: 0, intro: null, topFlag: null,
     shake: 0, stateAcc: 0, over: false, treasures: [], scores: [0, 0],
     fx: null, mapVer: 0, pitch: 0, pitchV: 0, aim: null, swipeV: 0,
-    sideK: 1, orbitK: 0, idleT: 0, faceHold: 0, atkK: 0, atkHold: 0, hints: null, moved: false, gemCam: null, gemCamK: 0,
+    sideK: 1, orbitK: 0, idleT: 0, faceHold: 0, hints: null, moved: false, gemCam: null, gemCamK: 0,
+    safe: { left: 0, right: 0, top: 0, bottom: 0 }, // 第6期 3c：ボタンなどで隠れる画面のふち（canvas に対する割合）
     ono: { drill: 0, bump: 0, brk: 0 } // 擬音の間隔（自分だけ）
   };
   var handlers = { found: [], collect: [], terrain: [], state: [], action: [], cam: [], done: [], gemHit: [], onomato: [], overGem: [] };
@@ -811,9 +812,9 @@
       }
     }
     S.camBlendT = 1; S.chaseLift = 0; S.camY = S.me.y;
-    S.sideK = 1; S.orbitK = 0; S.idleT = 0; S.faceHold = 0; S.atkK = 0; S.atkHold = 0; S.moved = false; S.gemCam = null; S.gemCamK = 0;
+    S.sideK = 1; S.orbitK = 0; S.idleT = 0; S.faceHold = 0; S.moved = false; S.gemCam = null; S.gemCamK = 0;
     S.camera.far = overheadHeight() * 1.6 + 60; S.camera.updateProjectionMatrix();
-    S.camMode = 1; S.intro = { t: 0 }; S.topFlag = null; // 開始演出：真上（そら）から → おいかけへ
+    S.camMode = CAM_CHASE; S.intro = { t: 0 }; S.topFlag = null; // 開始演出：真上（そら）から → おいかけへ
     var pose = poseFor(CAM_TOP);
     S.camera.position.copy(pose.p); S.camera.quaternion.copy(pose.q);
     fitNear();
@@ -1428,15 +1429,52 @@
     if (a.ai) a.ai.attacks++;
     return true;
   }
-  function startJumpDrill(a) {
+  // 第6期 5b：ジャンプドリルは ジャンプの役も持つ。
+  //   押すと まず ふつうのジャンプと同じ高さ（足元+JUMP_UP 段の上まで）へ跳ぶ（'leap'）。「すすむ」を押していれば ジャンプと同じ速さで前へ（約2マス）。
+  //   跳んでいる間の体の いちばん低い所（ふつうは足、逆さのときはドリルの先）は、ジャンプの足と同じ放物線を通る（A.L）。
+  //   押したまま着地 → そのマスで足元を1段ずつ掘る（今までのジャンプドリル）。着地までに離した → 掘らずに ふつうに着地（＝ジャンプ）。
+  function startJumpDrill(a, held, fwd) {
     if (!canAct(a)) return false;
+    // 走っていた（moveV > 0.3）なら、「すすむ」を離していても前へ跳ぶ（人だけ。CPU は「すすむ」を自分で押す）
+    var carry = !a.ai && !(fwd > 0) && a.moveV > 0.3;
     accelReset(a);
-    a.act = { name: 'jumpDrill', phase: 'up', t: 0, pt: 0, cycles: 0, dustT: 0 };
-    a.air = true; a.vy = Math.sqrt(2 * JD.g * (a.tip + JD.rise));
+    var apex = vis(a.lv + JUMP_UP) + JUMP_EXTRA;
+    a.act = { name: 'jumpDrill', phase: 'leap', t: 0, pt: 0, cycles: 0, dustT: 0, L: a.y, rel: !held, carry: carry };
+    a.air = true; a.vy = Math.sqrt(2 * GRAV * Math.max(0.25, apex - a.y)); a.sqRate = 30;
     spawnPuff(a.wx, a.y + 0.05, a.wz, { color: 0xf3eee4, vy: 0.2, s0: 0.35, s1: 1.0, life: 0.5, a: 0.6 });
-    if (a === S.me) { emit('action', 'jumpDrill'); sfx('jump'); onomato(a, 'drill'); }
-    if (a.ai) a.ai.digs++;
+    if (a === S.me) { emit('action', 'jumpDrill'); sfx('jump'); onomato(a, 'jump'); if (!held) emit('action', 'jumpDrillEnd'); }
+    if (a.ai && !held) a.ai.jumps++;
     return true;
+  }
+  // 跳んでいる間（'leap'）：押していれば逆さへ、離していれば ふつうの姿勢へ。着地で掘るか、ふつうに着地するか決める
+  function stepLeap(a, A, dt, held, fwd) {
+    if (!held && !A.rel) { A.rel = true; if (a === S.me) emit('action', 'jumpDrillEnd'); }
+    A.L += a.vy * dt - 0.5 * GRAV * dt * dt; a.vy -= GRAV * dt;
+    if (held) { a.flip = Math.min(1, a.flip + dt / JD.flip); a.spin = 2 + a.flip; }
+    else { a.flip = Math.max(0, a.flip - dt / JD.unflip); a.spin += (0.15 - a.spin) * Math.min(1, dt * 4); }
+    var f = footInfo(a.wx, a.wz);
+    if (a.vy <= 0 && A.L <= f.y) {
+      if (held) {
+        // 押したまま着地：足元のマスを1段壊して、今までのジャンプドリル（bore → 跳ねる → bore …）へ
+        a.flip = 1;
+        var cx = Math.floor(a.wx), cz = Math.floor(a.wz), surf = vis(hAt(cx, cz)) + a.tip;
+        a.y = surf; setPhase(A, 'bore'); A.tx = cx; A.tz = cz; a.air = true;
+        var h = hAt(cx, cz);
+        var hf = fwd > 0 ? hAt(Math.floor(a.wx - Math.sin(a.heading) * 0.6), Math.floor(a.wz - Math.cos(a.heading) * 0.6)) : -1;
+        if (h > 0 && !(fwd > 0 && h < hf)) breakCells(a, [[cx, cz, h - 1]]);
+        else { var col = new THREE.Color(); cellColor(idx(cx, cz), col); digFx(cx + 0.5, 0, cz + 0.5, col, false); }
+        if (a === S.me) { sfx('drillHit'); onomato(a, 'drill'); S.shake = Math.max(S.shake, 0.12); }
+        if (a.ai) a.ai.digs++;
+        A.y0 = a.y;
+        return;
+      }
+      // 離していた：ふつうのジャンプと同じ着地
+      var sp = -a.vy;
+      if (a.flip > 0.02) { setPhase(A, 'exit'); a.vy = 0; a.y = f.y + a.tip * a.flip; return; } // 逆さが戻りきっていない：もぐらないよう戻してから
+      a.y = f.y; a.flip = 0; land(a, sp); a.act = null;
+      return;
+    }
+    a.y = A.L + a.tip * a.flip;
   }
   function setPhase(A, p) { A.phase = p; A.pt = 0; }
   function stepAct(a, dt, inp) {
@@ -1458,7 +1496,10 @@
         if (!a.air) a.act = null;
       }
     } else if (A.name === 'drillAttack') stepDrillAttack(a, A, dt, !!inp.drillAttack);
-    else if (A.name === 'jumpDrill') stepJumpDrill(a, A, dt, !!inp.jumpDrill, inp.fwd || 0);
+    else if (A.name === 'jumpDrill') {
+      if (A.phase === 'leap') stepLeap(a, A, dt, !!inp.jumpDrill, inp.fwd || 0);
+      else stepJumpDrill(a, A, dt, !!inp.jumpDrill, inp.fwd || 0);
+    }
   }
   // ドリルアタック：押している間、ドリルを正面に向けたまま、前のマスを足元の段まで壊しながら進む
   function stepDrillAttack(a, A, dt, held) {
@@ -1584,15 +1625,18 @@
     var ox = a.wx, oz = a.wz, lv0 = a.lv, ground0 = !a.air;
     if (!S.over && !a.act) {
       if (inp.drillAttack) startDrillAttack(a);
-      else if (inp.jumpDrill) startJumpDrill(a);
+      else if (inp.jumpDrill || inp.jumpDrillTap) startJumpDrill(a, !!inp.jumpDrill, inp.fwd);
       else if (inp.jump) startJump(a);
     }
-    var A = a.act, free = !A || A.name === 'jump', moving = false;
-    if (inp.turn && free) a.heading += inp.turn * dt;
-    if (free && inp.fwd > 0 && !S.over) {
+    var A = a.act, leap = !!(A && A.name === 'jumpDrill' && A.phase === 'leap'), free = !A || A.name === 'jump' || leap, moving = false;
+    if (inp.turn && free && !leap) a.heading += inp.turn * dt; // ジャンプドリルで跳んでいる間は回らない（向きは heading のまま）
+    var yKeep = a.y;
+    if (leap) a.y = A.L; // 跳んでいる間の当たりは、ジャンプの足と同じ高さ（いちばん低い所）で見る
+    var fwdIn = leap && A.carry ? 1 : inp.fwd;
+    if (free && fwdIn > 0 && !S.over) {
       if (Math.abs(wrapAng(a.heading - a.accHeading)) > ACCEL_TURN) accelReset(a); // 向きが変わった
       var mul = 1 + ACCEL_STEP * a.stage;
-      var sp = (a.air ? Math.max(a.speed * mul, AIR_SPEED * S.speedMul) : a.speed * mul) * inp.fwd;
+      var sp = (a.air ? Math.max(a.speed * mul, AIR_SPEED * S.speedMul) : a.speed * mul) * fwdIn;
       if (A && A.phase === 'crouch') sp *= 0.3;
       var want = sp * dt, got = moveActor(a, want, false);
       if (a._blocked && got < want * 0.5) accelReset(a); // 壁にぶつかった
@@ -1602,6 +1646,7 @@
       if (free && inp.fwd < 0 && !S.over) moveActor(a, a.speed * inp.fwd * dt, false); // うしろ（キーボード）
       accelReset(a); // 「すすむ」を離した・ドリル中
     }
+    if (leap) a.y = yKeep;
     if (a.act) stepAct(a, dt, inp); else stepVertical(a, dt);
     if (ground0 && !a.air && a.lv === lv0 + 1 && a === S.me) sfx('step'); // 1段を登った：ガタン
     if (moving) accelDust(a, dt); else a.dustAcc = 0;
@@ -1632,17 +1677,20 @@
     if (ACTIONS.indexOf(action) < 0) return;
     if (!isDown) { S.held[action] = false; return; } // 離したのは、止まっている間も受ける
     if (S.paused || S.frozen) return;
-    S.idleT = 0;
+    S.idleT = 0; S.faceHold = 0; // 押したら回りこみは すぐ真うしろへ戻る（第6期 4b）
     if (action === 'jump' || action === 'drillAttack' || action === 'jumpDrill') {
       if (S.me) accelReset(S.me); // ボタンを押したら加速は0段へ
       if (action === 'jump' && !S.held.jump) S.tapQ.jump = 0.15; // ジャンプは押した瞬間だけ。少しだけ先行入力を受ける
+      // ジャンプドリル：すぐ離しても（同じコマの中で離しても）跳ぶ＝短く押せばジャンプ（第6期 5b）
+      if (action === 'jumpDrill' && !S.held.jumpDrill) S.tapQ.jumpDrill = 0.15;
     }
     S.held[action] = true;
   }
   function updateMe(dt) {
     var me = S.me; if (!me) return;
-    var inp = { fwd: 0, turn: 0, jump: false, drillAttack: false, jumpDrill: false };
+    var inp = { fwd: 0, turn: 0, jump: false, drillAttack: false, jumpDrill: false, jumpDrillTap: false };
     if (!S.over) {
+      inp.jumpDrillTap = S.tapQ.jumpDrill > 0;
       inp.fwd = (S.held.fwd ? 1 : 0) - (S.held.back ? 0.5 : 0);
       inp.turn = ((S.held.left ? 1 : 0) - (S.held.right ? 1 : 0)) * KEY_TURN;
       inp.drillAttack = !!S.held.drillAttack;
@@ -1652,11 +1700,12 @@
     var before = me.act;
     updateActor(me, dt, inp);
     if (S.tapQ.jump > 0) { if (me.act && me.act !== before && me.act.name === 'jump') S.tapQ.jump = 0; else S.tapQ.jump -= dt; }
+    if (S.tapQ.jumpDrill > 0) { if (me.act && me.act !== before && me.act.name === 'jumpDrill') S.tapQ.jumpDrill = 0; else S.tapQ.jumpDrill -= dt; }
     overGemCheck(me);
     // 走る音（Sfx が変わったときだけ音を変える）
     var st = 'idle', A = me.act;
     if (S.over) st = 'idle';
-    else if (A && ((A.name === 'drillAttack' && A.phase === 'hold') || (A.name === 'jumpDrill' && A.phase !== 'exit'))) st = 'drill';
+    else if (A && ((A.name === 'drillAttack' && A.phase === 'hold') || (A.name === 'jumpDrill' && A.phase !== 'exit' && A.phase !== 'leap'))) st = 'drill';
     else if (me.air) st = 'air';
     else if (Math.abs(me.moveV) > 0.08) st = 'run';
     else if (Math.abs(me.turnV) > 0.3) st = 'turn';
@@ -1883,7 +1932,7 @@
     if (!g) return;
     var key = g.kind + ':' + g.cell;
     if (!ai.plan || ai.planKey !== key || ai.ver !== S.mapVer || ai.stepT > 5) {
-      if (ai.stepT > 5) { ai.stuck++; ai.stepT = 0; if (ai.stuck >= 2) { ai.stuck = 0; inp.turn = rand(-1.2, 1.2) / Math.max(dt, 1e-3); inp.jump = true; ai.holdFwd = true; ai.jumpTo = -1; return; } }
+      if (ai.stepT > 5) { ai.stuck++; ai.stepT = 0; if (ai.stuck >= 2) { ai.stuck = 0; inp.turn = rand(-1.2, 1.2) / Math.max(dt, 1e-3); inp.jumpDrillTap = true; ai.holdFwd = true; ai.jumpTo = -1; return; } }
       ai.plan = planPath(c, g); ai.planKey = key; ai.ver = S.mapVer; ai.replans++;
       if (!ai.plan) { if (g.kind === 'dig' && ai.ll) ai.ll[g.cell] = -Infinity; ai.goal = null; ai.wait = 0.3; return; }
     }
@@ -1917,13 +1966,14 @@
     if (Math.abs(ccx - sx) + Math.abs(ccz - sz) !== 1) { ai.plan = null; return; }
     if (!centerOn(c, cc, dt, inp, 0.15)) return;
     if (!turnTo(c, Math.atan2(-(sx - ccx), -(sz - ccz)), dt, inp)) return;
-    if (st.a === 2) { inp.jump = true; ai.holdFwd = true; ai.jumpTo = st.cell; st.a = 1; ai.stepT = 0; ai.steps++; return; }
+    // 跳んで乗る：人と同じく ジャンプドリルを短く押す（着地までに離す＝掘らずに着地）。第6期 5b
+    if (st.a === 2) { inp.jumpDrillTap = true; ai.holdFwd = true; ai.jumpTo = st.cell; st.a = 1; ai.stepT = 0; ai.steps++; return; }
     ai.hold = { kind: 'through', cell: st.cell, step: st.cell - cc, t: 0 };
     inp.drillAttack = true;
   }
   function updateCpu(dt) {
     var c = S.cpu; if (!c) return;
-    var ai = c.ai, inp = { fwd: 0, turn: 0, jump: false, drillAttack: false, jumpDrill: false };
+    var ai = c.ai, inp = { fwd: 0, turn: 0, jump: false, drillAttack: false, jumpDrill: false, jumpDrillTap: false };
     if (!S.over) {
       ai.time += dt;
       ai.senseT -= dt;
@@ -1985,28 +2035,46 @@
   }
 
   /* ===== W24. カメラ ===== */
-  // 俯瞰で地図を置く範囲（画面の高さ=1 とした割合）。左右の操作ボタンのあいだに地図が入るようにする
-  var TOP_X0 = 0.53, TOP_X1 = 1.42, TOP_FILL_H = 0.9;
-  function overheadHeight() {
-    var cam = S.camera, half = THREE.MathUtils.degToRad(cam.fov / 2), tn = Math.tan(half);
-    var asp = Math.max(0.3, cam.aspect), fw = clamp((TOP_X1 - TOP_X0) / asp, 0.3, 1), fh = TOP_FILL_H;
-    var hz = S.h / 2 + 1, hx = S.w / 2 + 1;
-    var need = Math.max(hz / (tn * fh), hx / (tn * asp * fw));
-    return Math.max(20, need) + 2;
+  // そら（俯瞰）：真上から見下ろす。地図全体（ふち 0.5 マス・いちばん高い積み木の上面まで）が、
+  //   setSafeArea で決めた「ボタンなどで隠れない四角」の中に収まる高さと位置を求める（第6期 3c）。
+  //   カメラは真下を向き、画面の上＝北（-z）。canvas の NDC は投影行列（16:9 以外の画面の setViewOffset も入る）から直接計算する。
+  var TOP_MIN_H = 20, TOP_MARGIN = 0.5, TOP_BLOCK = 1.8; // いちばん低い高さ、地図のまわりの余白（マス）、積み木の上面のいちばん高い所
+  var topCache = { key: '', p: null };
+  function overheadPose() {
+    var cam = S.camera, e = cam.projectionMatrix.elements, sf = S.safe;
+    var key = [e[0], e[5], e[8], e[9], S.w, S.h, sf.left, sf.right, sf.top, sf.bottom].join(',');
+    if (topCache.key === key) return topCache.p;
+    var xl = -1 + 2 * sf.left, xr = 1 - 2 * sf.right, yb = -1 + 2 * sf.bottom, yt = 1 - 2 * sf.top;
+    var xc = (xl + xr) / 2, yc = (yb + yt) / 2, W = S.w, Hh = S.h, m = TOP_MARGIN;
+    function place(H) { // 地図の真ん中（積み木の半分の高さ）が、安全な四角の真ん中に映るカメラの x,z
+      var Dm = H - TOP_BLOCK / 2;
+      return { x: W / 2 - (xc + e[8]) * Dm / e[0], z: Hh / 2 + (yc + e[9]) * Dm / e[5], y: H };
+    }
+    function fits(H) {
+      var P = place(H), ds = [H - TOP_BLOCK, H], xs = [-m, W + m], zs = [-m, Hh + m];
+      for (var a = 0; a < 2; a++) for (var i = 0; i < 2; i++) for (var j = 0; j < 2; j++) {
+        var nx = e[0] * (xs[i] - P.x) / ds[a] - e[8], ny = -e[5] * (zs[j] - P.z) / ds[a] - e[9];
+        if (nx < xl - 1e-9 || nx > xr + 1e-9 || ny < yb - 1e-9 || ny > yt + 1e-9) return false;
+      }
+      return true;
+    }
+    var lo = TOP_MIN_H, hi = TOP_MIN_H, ok = xr - xl > 0.05 && yt - yb > 0.05;
+    if (ok && !fits(lo)) {
+      hi = lo * 2; while (!fits(hi) && hi < 5000) { lo = hi; hi *= 2; }
+      for (var k = 0; k < 40; k++) { var md = (lo + hi) / 2; if (fits(md)) hi = md; else lo = md; }
+    }
+    if (!ok || hi >= 5000) hi = Math.max(TOP_MIN_H, Math.max(W, Hh) * 2); // 四角がつぶれている：とりあえず高く
+    var P = place(hi);
+    topCache.key = key; topCache.p = P;
+    return P;
   }
-  function overheadShift(hh) {
-    var cam = S.camera, tn = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)), asp = Math.max(0.3, cam.aspect);
-    if (asp < 1.2) return 0;
-    var centerFrac = ((TOP_X0 + TOP_X1) / 2) / asp - 0.5;
-    return centerFrac * 2 * hh * tn * asp;
-  }
+  function overheadHeight() { return overheadPose().y; }
   // おいかけ視点：シーカーの後ろ上から heading の方向を見る（スワイプで回る）。シーカー（高さ1.7）の全身が画面の下寄りに入る
   // 第5期 4a：真うしろから（CHASE_SIDE=0）。第4期は「少し右うしろ（1.1）から、端の星も見せる」にしていたため、
   //   カメラの向きが進む向きから 6.5° ずれ、すすむで車体がななめに見えて右ななめ前へ進むように見えていた
   var CHASE_BACK = 3.9, CHASE_UP = 3.2, CHASE_AHEAD = 3.6, CHASE_SIDE = 0;
   // みわたし：シーカーのうしろの高めのななめ上から（シーカーを見る仰角 WIDE_ELEV、距離 WIDE_DIST マス）。少し先（WIDE_AHEAD）を見る＝シーカーは画面の下寄り、行く先が広く見える
   var WIDE_ELEV = 58 * Math.PI / 180, WIDE_DIST = 11, WIDE_AHEAD = 3.2;
-  var ATK_SIDE = 1.5, ATK_UP = 1.3, ATK_BACK = 0.6, ATK_HOLD = 0.9;          // ドリルアタック中のずらし
   var ORBIT_YAW = 2.25, ORBIT_DIST = 3.0, ORBIT_UP = 1.75, IDLE_ORBIT = 2.6;  // 顔を見せる回りこみ（止まって2.6秒で）
   var FADE_ON = 0.7;                                                          // 間の壁を透かす量（0.7＝不透明度 0.3 の なめらかな半透明）
   var poseM = new THREE.Matrix4(), UP = new THREE.Vector3(0, 1, 0), NORTH = new THREE.Vector3(0, 0, -1);
@@ -2015,24 +2083,18 @@
     var a = S.me || { wx: S.w / 2, wz: S.h / 2, heading: 0 };
     var px = a.wx, pz = a.wz, py = S.camY;
     var fx = -Math.sin(a.heading), fz = -Math.cos(a.heading);
-    if (mode === 0) {
-      p.set(px + fx * 0.3, py + 1.15, pz + fz * 0.3);
-      tg.set(px + fx * 5, py + 0.5 + S.pitchV * 2.4, pz + fz * 5);
-      poseM.lookAt(p, tg, UP);
-    } else if (mode === 1) {
+    if (mode === CAM_CHASE) {
       var pv = S.pitchV, up = CHASE_UP + (pv > 0 ? -pv * 1.2 : -pv * 2.6), ah = CHASE_AHEAD + pv * (pv > 0 ? 3 : 2.6);
       var rx = -fz, rz = fx; // 右
-      var back = CHASE_BACK, side = CHASE_SIDE * S.sideK, ak = ease(clamp(S.atkK, 0, 1)), ok = ease(clamp(S.orbitK, 0, 1));
-      var sg = S.sideK < 0 ? -1 : 1; // 右どなりに高い壁があれば左側へ（ずらす・回りこむ側）
-      // ドリルアタック：少し右・上へずれて、正面の壊れるマスが体のかげにならないように
-      side += ak * ATK_SIDE * sg; up += ak * ATK_UP; back -= ak * ATK_BACK;
+      // 第6期 4b：移動・ドリルアタック・ジャンプドリルの間は いつも真うしろ（向き＝heading）。ドリルアタックの横・ななめへのずらしはなくした
+      var back = CHASE_BACK, side = CHASE_SIDE * S.sideK, ok = ease(clamp(S.orbitK, 0, 1));
+      var sg = S.sideK < 0 ? -1 : 1; // 右どなりに高い壁があれば左側へ（回りこむ側）
       // 止まっているとき・拾ったとき：前ななめへ回りこんで、顔（目）と端の星を見せる（向き＝操作は変えない）
       back += (ORBIT_DIST - back) * ok; up += (ORBIT_UP - up) * ok;
       var rr = Math.hypot(back, side), th = Math.atan2(side, back) + sg * ok * ORBIT_YAW;
       var u = -Math.cos(th) * rr, v = Math.sin(th) * rr; // u=前、v=右
       p.set(px + fx * u + rx * v, py + up + S.chaseLift * (1 - ok), pz + fz * u + rz * v);
       tg.set(px + fx * ah, py + 0.35 + pv * (pv > 0 ? 1.1 : 0.4) + S.chaseLift * 0.5, pz + fz * ah);
-      if (ak > 0) { tg.x += rx * ak * 0.5; tg.z += rz * ak * 0.5; }
       if (ok > 0) tg.lerp(tmpV.set(px, py + 0.6, pz), ok);
       var gk = ease(clamp(S.gemCamK, 0, 1));
       if (gk > 0.001 && gemCamPose(a, gcP, gcT)) { p.lerp(gcP, gk); tg.lerp(gcT, gk); }
@@ -2044,9 +2106,9 @@
       tg.set(px + fx * (WIDE_AHEAD + wp * 2.5), py, pz + fz * (WIDE_AHEAD + wp * 2.5));
       poseM.lookAt(p, tg, UP);
     } else {
-      var hh = overheadHeight(), sx = overheadShift(hh);
-      p.set(S.w / 2 - sx, hh, S.h / 2 + 0.001);
-      tg.set(S.w / 2 - sx, 0, S.h / 2);
+      var op = overheadPose();
+      p.set(op.x, op.y, op.z + 0.001);
+      tg.set(op.x, 0, op.z);
       poseM.lookAt(p, tg, NORTH);
     }
     q.setFromRotationMatrix(poseM);
@@ -2167,14 +2229,20 @@
     S.camMode = mode; S.camBlendT = 0;
     sfx('tap');
   }
-  // ドリルアタックのずらし（atkK）と、顔を見せる回りこみ（orbitK）
+  // 第6期 3c：ボタンなどで隠れる画面のふち。値は canvas に対する割合（0〜0.45 にまるめる）
+  function setSafeArea(o) {
+    o = o || {};
+    function f(v) { v = +v; return isFinite(v) ? clamp(v, 0, 0.45) : 0; }
+    S.safe = { left: f(o.left), right: f(o.right), top: f(o.top), bottom: f(o.bottom) };
+    if (S.camera && S.level) { var far = overheadHeight() * 1.6 + 60; if (far > S.camera.far) { S.camera.far = far; S.camera.updateProjectionMatrix(); } }
+    return { left: S.safe.left, right: S.safe.right, top: S.safe.top, bottom: S.safe.bottom };
+  }
+  // 顔を見せる回りこみ（orbitK）
+  var ORBIT_BACK_T = 0.2; // 回りこみから真うしろへ戻る時間（秒）。第6期 4b：0.25 秒以内
   function updateCamFactors(dt) {
     var me = S.me; if (!me) return;
     if (!S.paused) {
-      if (me.act && me.act.name === 'drillAttack') S.atkHold = ATK_HOLD;
-      else S.atkHold = Math.max(0, S.atkHold - dt);
-      S.atkK += ((S.atkHold > 0 ? 1 : 0) - S.atkK) * (1 - Math.exp(-dt * (S.atkHold > 0 ? 7 : 2.5)));
-      var h = S.held, still = S.camMode === 1 && !S.intro && !me.act && !me.air && !h.fwd && !h.back && !h.left && !h.right && Math.abs(me.moveV) < 0.05;
+      var h = S.held, still = S.camMode === CAM_CHASE && !S.intro && !me.act && !me.air && !h.fwd && !h.back && !h.left && !h.right && Math.abs(me.moveV) < 0.05;
       // 右どなりに高い壁があり左が空いていれば、カメラを左うしろへ（壁の向こうから見ない）
       var fx = -Math.sin(me.heading), fz = -Math.cos(me.heading), rx = -fz, rz = fx, head = me.y + 0.9;
       var tall = function (sg) { var m = 0; for (var q = 0; q < 3; q++) { var bk = q * 0.9, x = me.wx + sg * rx * 0.85 - fx * bk, z = me.wz + sg * rz * 0.85 - fz * bk; m = Math.max(m, groundTopAt(x, z)); } return m > head; };
@@ -2183,11 +2251,12 @@
       if (Math.abs(me.moveV) > 0.3) S.moved = true; // 出発してすぐは回りこまない（行く先の目じるしを見せておく）
       S.idleT = still && S.moved ? S.idleT + dt : 0;
       if (S.faceHold > 0) S.faceHold = Math.max(0, S.faceHold - dt);
-      var want = (S.faceHold > 0 || S.idleT > IDLE_ORBIT) ? 1 : 0;
-      var rate = want ? (S.faceHold > 0 ? 2.6 : 1.1) : 10; // 第5期 4a：走り出したら すぐ（約0.3秒で）真うしろへ戻る
-      S.orbitK += (want - S.orbitK) * (1 - Math.exp(-dt * rate));
-      if (!want && S.orbitK < 0.002) S.orbitK = 0;
-      var gw = S.camMode === 1 && gemCamOn() ? 1 : 0;
+      var inputNow = h.fwd || h.back || h.left || h.right || h.drillAttack || h.jumpDrill; // 押している間は回りこまない
+      var want = (S.faceHold > 0 || S.idleT > IDLE_ORBIT) && !inputNow ? 1 : 0;
+      // 回りこむときは ゆっくり。戻るときは 一定の速さで ORBIT_BACK_T 秒以内に真うしろへ（第6期 4b）
+      if (want) S.orbitK += (1 - S.orbitK) * (1 - Math.exp(-dt * (S.faceHold > 0 ? 2.6 : 1.1)));
+      else S.orbitK = Math.max(0, S.orbitK - dt / ORBIT_BACK_T);
+      var gw = S.camMode === CAM_CHASE && gemCamOn() ? 1 : 0;
       S.gemCamK += (gw - S.gemCamK) * (1 - Math.exp(-dt * (gw ? 3.2 : 2.2)));
       if (!gw && S.gemCamK < 0.002) { S.gemCamK = 0; S.gemCam = null; }
     }
@@ -2239,7 +2308,7 @@
     if (!S.camera) return;
     // 跳んだり潜ったりしても画面がゆれすぎないよう、高さはゆっくり追う（ジャンプドリル中は地面の高さ）
     if (S.me) {
-      var me = S.me, wantY = me.act && me.act.name === 'jumpDrill' ? footInfo(me.wx, me.wz).y : me.y;
+      var me = S.me, wantY = me.act && me.act.name === 'jumpDrill' ? (me.act.phase === 'leap' ? me.act.L : footInfo(me.wx, me.wz).y) : me.y;
       S.camY += (wantY - S.camY) * (1 - Math.exp(-dt * 5));
     }
     S.chaseLift += (chaseLiftTarget() - S.chaseLift) * (1 - Math.exp(-dt * 5));
@@ -2276,18 +2345,18 @@
       S.shake *= Math.exp(-dt * 6);
     } else { S.shake = 0; S.shakeOff = null; }
     fitNear();
-    if (S.me) S.me.root.visible = !(S.camMode === CAM_EYE && S.camBlendT > 0.55);
+    if (S.me) S.me.root.visible = true;
     updateOccluders(dt);
     updateHints();
     var camH = S.camera.position.y;
-    // 目じるし：自分＝金色の下向き三角、ほかの人＝白い丸。そら（俯瞰）では大きく、おいかけ・1人称では小さく
+    // 目じるし：自分＝金色の下向き三角、ほかの人＝白い丸。そら（俯瞰）では大きく、おいかけでは小さく
     var cp = S.camera.position;
     function mark(a) {
       if (!a) return;
       var sky = camH - a.y > 10, isMe = a === S.me, s, op;
       if (sky) { s = camH / 30 * 2.0; op = clamp((camH - a.y - 10) / 6, 0.6, 0.95); }
       else if (S.camMode === CAM_WIDE) { s = isMe ? 0.75 : 0.9; op = 0.9; } // みわたし：少し大きく
-      else if (isMe) { s = 0.42; op = S.camMode === CAM_EYE ? 0 : 0.85 * (1 - clamp(Math.max(S.orbitK, S.gemCamK) * 1.5, 0, 1)); } // 顔を見せる回りこみ・宝石の獲得の間は消す
+      else if (isMe) { s = 0.42; op = 0.85 * (1 - clamp(Math.max(S.orbitK, S.gemCamK) * 1.5, 0, 1)); } // 顔を見せる回りこみ・宝石の獲得の間は消す
       else { s = clamp(Math.hypot(cp.x - a.wx, cp.z - a.wz) * 0.05, 0.45, 1.3); op = 0.9; }
       a.marker.visible = op > 0;
       if (!a.marker.visible) return;
@@ -2414,7 +2483,9 @@
     setCamera: setCamera,
     cycleCamera: function () { setCamera((S.camMode + 1) % CAM_N); return S.camMode; },
     // 視点の名前（UI のボタン用。番号 = World.camera）
-    CAMERAS: ['め', 'おいかけ', 'みわたし', 'そら'],
+    CAMERAS: ['おいかけ', 'みわたし', 'そら'],
+    // 第6期 3c：ボタンなどで隠れる画面のふち（canvas に対する割合 0〜1）。そら（と開始演出の真上）では地図全体を残りの四角に収める
+    setSafeArea: setSafeArea,
     // スピードの倍率（opts.speed）
     SPEED_MUL: SPEED_MUL,
     on: function (ev, fn) {
@@ -2431,7 +2502,7 @@
     swipeTurn: function (dx) {
       dx = +dx; if (!isFinite(dx) || S.paused || S.frozen || !S.me || S.over) return;
       S.me.heading -= clamp(dx, -2, 2) * SWIPE_GAIN;
-      S.idleT = 0;
+      S.idleT = 0; S.faceHold = 0;
     },
     nudgePitch: function (dy) {
       dy = +dy; if (!isFinite(dy)) return;
@@ -2520,7 +2591,14 @@
       if (tr) out.gem = sp(tr.group.position.x + tr.mesh.position.x, tr.group.position.y + tr.mesh.position.y, tr.group.position.z + tr.mesh.position.z);
       return out;
     },
-    _cam: function () { return { orbit: S.orbitK, atk: S.atkK, idle: S.idleT, face: S.faceHold, side: S.sideK }; },
+    // 確認用（第6期 3c）：いまのカメラで、世界の点 [[x,y,z],...] が canvas の NDC（-1〜1、上が+）のどこに映るか
+    _project: function (pts) {
+      if (!S.camera) return null;
+      S.camera.updateMatrixWorld(true);
+      return pts.map(function (q) { var v = new THREE.Vector3(q[0], q[1], q[2]).project(S.camera); return [v.x, v.y, v.z]; });
+    },
+    _safe: function () { return { left: S.safe.left, right: S.safe.right, top: S.safe.top, bottom: S.safe.bottom }; },
+    _cam: function () { return { orbit: S.orbitK, idle: S.idleT, face: S.faceHold, side: S.sideK }; },
     // 確認用（4a）：自分のシーカーの向き（ラジアン、atan2(x, z) の形で比べられるよう水平の単位ベクトル）
     //   heading＝ゲームの前、model＝3Dモデルの前（+Z を世界へ）、cam＝カメラの見る向き（水平）
     _orient: function () {

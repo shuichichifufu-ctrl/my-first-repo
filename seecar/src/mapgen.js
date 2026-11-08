@@ -1,4 +1,4 @@
-/* mapgen.js : 「見つけて！PixSee」v10.0（第5期）。画像 -> 地図データ（MapData）、宝石の位置と種類、既定地図。公開する名前は window.MapGen だけ。 */
+/* mapgen.js : 「見つけて！PixSee」v11.0（第6期）。画像 -> 地図データ（MapData）、宝石の位置と種類、既定地図。公開する名前は window.MapGen だけ。 */
 (function () {
   'use strict';
 
@@ -135,27 +135,38 @@
   var MIN_BLOCK_H = 2;             // 宝を入れるブロックの最小の高さ
   var JUMP_UP = 5;                 // ジャンプで上れる段数
   var D_START = 0.30, D_MIN = 0.15, D_STEP = 0.05; // 距離 D（短辺に対する比率）：30%から5%ずつ緩め、最小15%
+  var GEM_SEP = 3;                 // 第6期：宝石どうしの最小の距離（マス）。置けなければ外す
+  var DIG_COST = 3;                // 第6期：道のりの計算で、壁を1マス壊して進む重み（歩く1マス=1）
+  var FAIR_TOL = 4, FAIR_RATIOS = [0.1, 0.2, 0.3, 0.5], FAIR_MIN = 12; // 第6期：1つのモードの公平さ。2つのスタートからの道のりの差が max(4, 近い方の10%) 以内の候補から。
+                                 // 地図の形で FAIR_MIN 個に足りなければ 20%→30%→50% と緩め、それでも足りなければ差の比がいちばん小さい FAIR_MIN 個
 
   // 乱数。テストでは MapGen._rand を差し替えて種を固定できる
   function rnd() { return api._rand(); }
   function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(rnd() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
 
-  /* ===== M05. 壊せる場所の判定（ドリルを使わずに行ける範囲） ===== */
-  // starts（マス番号の配列）から、登り1段・降り自由・ジャンプで5段上まで、4方向に歩いて行けるマスの印
-  function reachableFrom(heights, w, h, starts) {
-    var n = w * h, seen = new Uint8Array(n), q = new Int32Array(n), qh = 0, qt = 0, i;
-    starts.forEach(function (s) { if (!seen[s]) { seen[s] = 1; q[qt++] = s; } });
-    while (qh < qt) {
-      var c = q[qh++], cx = c % w, cz = (c - cx) / w;
-      for (var d = 0; d < 4; d++) {
-        var nx = cx + DX[d], nz = cz + DZ[d];
+  /* ===== M05. 道のり（宝石の公平さの計算に使う） ===== */
+  // 第6期：start（マス番号）から各マスまでの道のり。歩いて入れるマス（登り JUMP_UP 段まで）は1、壁を壊して入るマスは DIG_COST。
+  // 壊して入ったマスは床（高さ0）になるので、そこから先の壁もまた壊す（壁の上を歩いたことにしない）。状態＝(マス, 壊して入ったか)。
+  // 重みが小さい整数なので、バケツの列でダイクストラ。返り値は各マスの小さい方。
+  function pathCost(heights, w, h, start) {
+    var n = w * h, cost = new Int32Array(n * 2).fill(0x3fffffff), buckets = [[start * 2]], d = 0, left = 1;
+    cost[start * 2] = 0;
+    while (left > 0) {
+      var b = buckets[d];
+      if (!b || !b.length) { d++; continue; }
+      var st = b.pop(); left--;
+      if (cost[st] !== d) continue;
+      var c = st >> 1, hs = (st & 1) ? 0 : heights[c], cx = c % w, cz = (c - cx) / w;
+      for (var k = 0; k < 4; k++) {
+        var nx = cx + DX[k], nz = cz + DZ[k];
         if (nx < 0 || nz < 0 || nx >= w || nz >= h) continue;
-        i = nz * w + nx;
-        if (seen[i] || heights[i] > heights[c] + JUMP_UP) continue;
-        seen[i] = 1; q[qt++] = i;
+        var j = nz * w + nx, dig = heights[j] > hs + JUMP_UP, ns = j * 2 + (dig ? 1 : 0), nc = d + (dig ? DIG_COST : 1);
+        if (nc < cost[ns]) { cost[ns] = nc; (buckets[nc] || (buckets[nc] = [])).push(ns); left++; }
       }
     }
-    return seen;
+    var out = new Int32Array(n);
+    for (var i = 0; i < n; i++) out[i] = Math.min(cost[i * 2], cost[i * 2 + 1]);
+    return out;
   }
 
   function finish(heights, colors, w, h, label, regions, main, opts) {
@@ -260,25 +271,27 @@
     }
     var starts = [{ x: s0 % w, z: (s0 - s0 % w) / w, dir: pickDir(s0) }, { x: s1 % w, z: (s1 - s1 % w) / w, dir: pickDir(s1) }];
 
-    /* ===== M06. 宝（宝石）の置き方：高さ2以上のブロックから、壊せて、スタートから遠いものを完全ランダムに ===== */
-    var reach = reachableFrom(heights, w, h, [s0, s1]);
-    var isStart = {}; isStart[s0] = isStart[s1] = true;
-    var blockOk = [], blockAny = [], anyCell = []; // 壊せるブロック / 高さ2以上のすべて / スタート以外のすべて
+    /* ===== M06. 宝（宝石）の置き方（第6期）：地図のすべてのブロックから一様にランダム ===== */
+    // 第5期までは「歩いて行ける所に隣り合うブロック」＝文字のふち（輪郭）のマスだけが候補で、ふちに偏っていた。
+    // 第6期：高さ2以上のすべてのマス（文字の壁の中も）を同じ重みで候補にする。どのマスも掘れば届く。
+    //   opts.gemPool === 'all' のときは床（高さ0〜1）も候補にする（World は床の宝石のマスを高さ2の出っぱりにするので、
+    //   見た目で分かってしまう。既定は 'blocks'）。
+    // 守ること：スタートとそのすぐ隣（8近傍）には置かない／スタートから平面距離 D 以上（短辺の30%→最小15%）／
+    //   同じマスに2つ置かない／宝石どうし GEM_SEP マス以上（足りなければ外す）／
+    //   1つのモード（どっちが はやい？）は、2つのスタートから宝石までの「掘って進む道のり」の差が小さい所だけ（公平）。
+    var gemPool = opts && opts.gemPool === 'all' ? 'all' : 'blocks';
+    function nearStart(c) {
+      var cx = c % w, cz = (c - cx) / w;
+      return [s0, s1].some(function (s) { var sx = s % w, sz = (s - sx) / w; return Math.abs(sx - cx) <= 1 && Math.abs(sz - cz) <= 1; });
+    }
+    var blockAll = [], anyCell = []; // 候補（高さ2以上のすべて。'all' なら床も）／ スタートのそば以外のすべて
     for (i = 0; i < n; i++) {
-      if (isStart[i]) continue;
+      if (nearStart(i)) continue;
       anyCell.push(i);
-      if (heights[i] < MIN_BLOCK_H) continue;
-      blockAny.push(i);
-      x = i % w; z = (i - x) / w;
-      var okc = reach[i] === 1;                                   // 上面にそのまま乗れる
-      for (var d4 = 0; d4 < 4 && !okc; d4++) {                    // または歩いて行けるマスに隣り合っている
-        var ax2 = x + DX[d4], az2 = z + DZ[d4];
-        if (ax2 >= 0 && az2 >= 0 && ax2 < w && az2 < h && reach[az2 * w + ax2]) okc = true;
-      }
-      if (okc) blockOk.push(i);
+      if (gemPool === 'all' || heights[i] >= MIN_BLOCK_H) blockAll.push(i);
     }
     function minStartDist(c) { return Math.min(Math.sqrt(d2(c, s0)), Math.sqrt(d2(c, s1))); }
-    var info = { D: 0, pct: 0, relaxed: false, dropped: false, candidates: 0, fallback: '' };
+    var info = { D: 0, pct: 0, relaxed: false, dropped: false, candidates: 0, fallback: '', pool: gemPool, fair: null };
     function tryPool(pool, withDist) {
       if (!withDist) return pool.length >= count ? { list: pool, D: 0, pct: 0 } : null;
       for (var pc = D_START; pc >= D_MIN - 1e-9; pc -= D_STEP) {
@@ -287,19 +300,38 @@
       }
       return null;
     }
-    var r = tryPool(blockOk, true);
+    var r = tryPool(blockAll, true);
     if (r) { info.D = r.D; info.pct = r.pct; info.relaxed = r.pct < Math.round(D_START * 100); }
-    else if ((r = tryPool(blockOk, false))) { info.dropped = true; info.fallback = 'distance-dropped'; }
-    else if ((r = tryPool(blockAny, false))) { info.dropped = true; info.fallback = 'unreachable-blocks'; }
+    else if ((r = tryPool(blockAll, false))) { info.dropped = true; info.fallback = 'distance-dropped'; }
     else if ((r = tryPool(anyCell, false))) { info.dropped = true; info.fallback = 'any-cell'; }
     else { r = { list: anyCell.length ? anyCell : [s0], D: 0, pct: 0 }; info.dropped = true; info.fallback = 'tiny-map'; }
-    var chosen = r.list; info.candidates = chosen.length;
-    // 完全にランダム：部分フィッシャー・イェーツ（同じマスは2回選ばない）
-    var pickN = Math.min(count, chosen.length), arr = chosen.slice();
-    for (i = 0; i < pickN; i++) { var j = i + Math.floor(rnd() * (arr.length - i)), tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp; }
+    var chosen = r.list;
+    // 公平さ（1つのモード）：2つのスタートからの道のり（歩く1・壊す1マスごとに DIG_COST）の差が小さい候補だけにする
+    if (count === 1 && s0 !== s1) {
+      var c0 = pathCost(heights, w, h, s0), c1 = pathCost(heights, w, h, s1);
+      var relOf = function (c) { var a0 = c0[c], a1 = c1[c]; return Math.abs(a0 - a1) / Math.max(1, Math.min(a0, a1)); };
+      var fair = null;
+      for (var fr = 0; fr < FAIR_RATIOS.length && !fair; fr++) {
+        var lim = FAIR_RATIOS[fr], f2 = chosen.filter(function (c) { var a0 = c0[c], a1 = c1[c]; return Math.abs(a0 - a1) <= Math.max(FAIR_TOL, lim * Math.min(a0, a1)); });
+        if (f2.length >= Math.min(FAIR_MIN, chosen.length)) { fair = f2; info.fair = { ratio: lim, of: chosen.length, kept: f2.length }; }
+      }
+      if (!fair) { fair = chosen.slice().sort(function (p, q) { return relOf(p) - relOf(q) || p - q; }).slice(0, FAIR_MIN); info.fair = { ratio: 'best', of: chosen.length, kept: fair.length }; }
+      chosen = fair;
+    }
+    info.candidates = chosen.length;
+    // 一様にランダム：候補をランダムな順に見て、宝石どうしが近すぎない（GEM_SEP 未満）ものは後回し。足りなければ後回しから足す。
+    var arr = chosen.slice(), picks = [], later = [], sep2 = GEM_SEP * GEM_SEP;
+    for (i = 0; i < arr.length && picks.length < count; i++) {
+      var j = i + Math.floor(rnd() * (arr.length - i)), tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+      var cc = arr[i], close = false;
+      for (var q2 = 0; q2 < picks.length && !close; q2++) if (d2(cc, picks[q2]) < sep2) close = true;
+      if (close) later.push(cc); else picks.push(cc);
+    }
+    while (picks.length < count && later.length) { picks.push(later.shift()); info.sepDropped = true; }
+    var pickN = picks.length;
     var gems = count === 10 ? shuffle([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) : [Math.floor(rnd() * GEMS.length)];
     var tr = [];
-    for (i = 0; i < pickN; i++) tr.push({ x: arr[i] % w, z: (arr[i] - arr[i] % w) / w, gem: gems[i] });
+    for (i = 0; i < pickN; i++) tr.push({ x: picks[i] % w, z: (picks[i] - picks[i] % w) / w, gem: gems[i] });
     return {
       w: w, h: h, heights: heights, colors: colors,
       treasure: tr[0], treasures: tr,
@@ -404,46 +436,47 @@
     return m;
   }
 
-  /* ===== M09. 見本の地図（字の見本は白黒だけ。イラストは白地に太い黒線） ===== */
-  // kind: 'yoji'（四字熟語）・'kotowaza'（ことわざ）・'eigo'（英単語）・'illust'（イラスト）
+  /* ===== M09. 見本の地図（字の見本は白黒だけ） ===== */
+  // kind: 'yoji'（四字熟語）・'kotowaza'（ことわざ）・'eigo'（英単語）・'rekishi'（れきし：歴史の人物）
   // lines：地図に描く字の行（無ければ title から作る。四字熟語は 2字x2行）。ことわざは長いので短い形・2〜3行にする。
-  // どれも mapgen5_test で「宝石10個が置ける・スタートから届く・部屋に入れる」を確かめたもの。
+  // meaning：言葉の意味（第6期。プレイ中に上の帯に出す）。子どもに分かる短い文、全角30字くらいまで。
+  // どれも mapgen6_test で「宝石10個が置ける・スタートから届く・部屋に入れる」を確かめたもの。
   var PRESETS = [
     // 四字熟語：字の中に閉じた部分（口・日・田・目など）があり、小さい字でもつぶれにくいもの（「鳥」はつぶれるので使わない）
-    { id: 'jiyu', kind: 'yoji', title: '自由自在', reading: 'じゆうじざい' },
-    { id: 'shiho', kind: 'yoji', title: '四方八方', reading: 'しほうはっぽう' },
-    { id: 'hinkou', kind: 'yoji', title: '品行方正', reading: 'ひんこうほうせい' },
-    { id: 'mikka', kind: 'yoji', title: '三日坊主', reading: 'みっかぼうず' },
-    { id: 'ichinichi', kind: 'yoji', title: '一日千秋', reading: 'いちじつせんしゅう' },
-    { id: 'juunin', kind: 'yoji', title: '十人十色', reading: 'じゅうにんといろ' },
-    { id: 'touzai', kind: 'yoji', title: '東西南北', reading: 'とうざいなんぼく' },
-    { id: 'nisshin', kind: 'yoji', title: '日進月歩', reading: 'にっしんげっぽ' },
-    { id: 'onko', kind: 'yoji', title: '温故知新', reading: 'おんこちしん' },
-    { id: 'taiki', kind: 'yoji', title: '大器晩成', reading: 'たいきばんせい' },
-    { id: 'hyappatsu', kind: 'yoji', title: '百発百中', reading: 'ひゃっぱつひゃくちゅう' },
-    { id: 'ichigo', kind: 'yoji', title: '一期一会', reading: 'いちごいちえ' },
-    { id: 'koumei', kind: 'yoji', title: '公明正大', reading: 'こうめいせいだい' },
-    { id: 'isshin', kind: 'yoji', title: '一心同体', reading: 'いっしんどうたい' },
-    { id: 'tenka', kind: 'yoji', title: '天下一品', reading: 'てんかいっぴん' },
-    { id: 'shiroku', kind: 'yoji', title: '四六時中', reading: 'しろくじちゅう' },
-    { id: 'ishinfu', kind: 'yoji', title: '一心不乱', reading: 'いっしんふらん' },
-    { id: 'meimei', kind: 'yoji', title: '明明白白', reading: 'めいめいはくはく' },
-    { id: 'jucchu', kind: 'yoji', title: '十中八九', reading: 'じっちゅうはっく' },
+    { id: 'jiyu', kind: 'yoji', title: '自由自在', reading: 'じゆうじざい', meaning: 'じぶんの おもうとおりに なんでも できる' },
+    { id: 'shiho', kind: 'yoji', title: '四方八方', reading: 'しほうはっぽう', meaning: 'あちらこちら すべての ほうこう' },
+    { id: 'hinkou', kind: 'yoji', title: '品行方正', reading: 'ひんこうほうせい', meaning: 'おこないが ただしくて きちんと している' },
+    { id: 'mikka', kind: 'yoji', title: '三日坊主', reading: 'みっかぼうず', meaning: 'あきやすくて ながく つづかない こと' },
+    { id: 'ichinichi', kind: 'yoji', title: '一日千秋', reading: 'いちじつせんしゅう', meaning: 'まちどおしくて 1日が とても ながく かんじる' },
+    { id: 'juunin', kind: 'yoji', title: '十人十色', reading: 'じゅうにんといろ', meaning: '人に よって すきなものや かんがえは ちがう' },
+    { id: 'touzai', kind: 'yoji', title: '東西南北', reading: 'とうざいなんぼく', meaning: 'ひがし・にし・みなみ・きた の 4つの ほうがく' },
+    { id: 'nisshin', kind: 'yoji', title: '日進月歩', reading: 'にっしんげっぽ', meaning: '日に日に どんどん すすんで よくなる' },
+    { id: 'onko', kind: 'yoji', title: '温故知新', reading: 'おんこちしん', meaning: 'むかしの ことを まなんで あたらしい ことを しる' },
+    { id: 'taiki', kind: 'yoji', title: '大器晩成', reading: 'たいきばんせい', meaning: '大きな 人は じっくり 時間を かけて そだつ' },
+    { id: 'hyappatsu', kind: 'yoji', title: '百発百中', reading: 'ひゃっぱつひゃくちゅう', meaning: 'ねらうと かならず あたる こと' },
+    { id: 'ichigo', kind: 'yoji', title: '一期一会', reading: 'いちごいちえ', meaning: 'いちどきりの であいを たいせつに する' },
+    { id: 'koumei', kind: 'yoji', title: '公明正大', reading: 'こうめいせいだい', meaning: 'かくしごとが なく ただしくて りっぱな こと' },
+    { id: 'isshin', kind: 'yoji', title: '一心同体', reading: 'いっしんどうたい', meaning: 'みんなの こころが ひとつに なる こと' },
+    { id: 'tenka', kind: 'yoji', title: '天下一品', reading: 'てんかいっぴん', meaning: 'ほかに ないほど すばらしい もの' },
+    { id: 'shiroku', kind: 'yoji', title: '四六時中', reading: 'しろくじちゅう', meaning: '1日じゅう いつでも ずっと' },
+    { id: 'ishinfu', kind: 'yoji', title: '一心不乱', reading: 'いっしんふらん', meaning: 'ひとつの ことに むちゅうに なる こと' },
+    { id: 'meimei', kind: 'yoji', title: '明明白白', reading: 'めいめいはくはく', meaning: 'とても はっきり していて うたがいが ない' },
+    { id: 'jucchu', kind: 'yoji', title: '十中八九', reading: 'じっちゅうはっく', meaning: 'ほとんど まちがいなく そうだ という こと' },
     // ことわざ：title は正しい形、lines は地図に描く形（ひらがなと 画数の少ない漢字。1行4〜5字まで）
-    { id: 'isogaba', kind: 'kotowaza', title: 'いそがば まわれ', reading: 'いそがばまわれ', lines: ['いそがば', 'まわれ'] },
-    { id: 'nanakorobi', kind: 'kotowaza', title: '七転び八起き', reading: 'ななころびやおき', lines: ['七ころび', '八おき'] },
-    { id: 'ishinoue', kind: 'kotowaza', title: '石の上にも三年', reading: 'いしのうえにもさんねん', lines: ['石の上にも', '三年'] },
-    { id: 'hayaoki', kind: 'kotowaza', title: '早起きは三文の徳', reading: 'はやおきはさんもんのとく', lines: ['早おきは', '三文のとく'] },
-    { id: 'keizoku', kind: 'kotowaza', title: '継続は力なり', reading: 'けいぞくはちからなり', lines: ['けいぞくは', '力なり'] },
-    { id: 'amefutte', kind: 'kotowaza', title: '雨降って地固まる', reading: 'あめふってじかたまる', lines: ['あめふって', 'じかたまる'] },
-    { id: 'sukikoso', kind: 'kotowaza', title: '好きこそ物の上手なれ', reading: 'すきこそもののじょうずなれ', lines: ['すきこそ', 'ものの', '上手なれ'] },
-    { id: 'chirimo', kind: 'kotowaza', title: 'ちりも積もれば山となる', reading: 'ちりもつもればやまとなる', lines: ['ちりも', 'つもれば', '山となる'] },
-    { id: 'tokiwa', kind: 'kotowaza', title: '時は金なり', reading: 'ときはかねなり', lines: ['時は', '金なり'] },
-    { id: 'naseba', kind: 'kotowaza', title: 'なせば なる', reading: 'なせばなる', lines: ['なせば', 'なる'] },
-    { id: 'narau', kind: 'kotowaza', title: '習うより慣れよ', reading: 'ならうよりなれよ', lines: ['ならうより', 'なれよ'] },
-    { id: 'daiwa', kind: 'kotowaza', title: '大は小をかねる', reading: 'だいはしょうをかねる', lines: ['大は小を', 'かねる'] },
-    { id: 'zenwa', kind: 'kotowaza', title: '善は急げ', reading: 'ぜんはいそげ', lines: ['ぜんは', 'いそげ'] },
-    { id: 'ichiwo', kind: 'kotowaza', title: '一を聞いて十を知る', reading: 'いちをきいてじゅうをしる', lines: ['一をきいて', '十をしる'] },
+    { id: 'isogaba', kind: 'kotowaza', title: 'いそがば まわれ', reading: 'いそがばまわれ', lines: ['いそがば', 'まわれ'], meaning: 'いそぐ ときほど あんぜんな みちを えらぼう' },
+    { id: 'nanakorobi', kind: 'kotowaza', title: '七転び八起き', reading: 'ななころびやおき', lines: ['七ころび', '八おき'], meaning: 'なんど ころんでも また おきて がんばる' },
+    { id: 'ishinoue', kind: 'kotowaza', title: '石の上にも三年', reading: 'いしのうえにもさんねん', lines: ['石の上にも', '三年'], meaning: 'がまんして つづければ いつか うまく いく' },
+    { id: 'hayaoki', kind: 'kotowaza', title: '早起きは三文の徳', reading: 'はやおきはさんもんのとく', lines: ['早おきは', '三文のとく'], meaning: 'はやおき すると いい ことが ある' },
+    { id: 'keizoku', kind: 'kotowaza', title: '継続は力なり', reading: 'けいぞくはちからなり', lines: ['けいぞくは', '力なり'], meaning: 'つづける ことが ちからに なる' },
+    { id: 'amefutte', kind: 'kotowaza', title: '雨降って地固まる', reading: 'あめふってじかたまる', lines: ['あめふって', 'じかたまる'], meaning: 'こまった ことの あとは かえって よく なる' },
+    { id: 'sukikoso', kind: 'kotowaza', title: '好きこそ物の上手なれ', reading: 'すきこそもののじょうずなれ', lines: ['すきこそ', 'ものの', '上手なれ'], meaning: 'すきな ことは どんどん じょうずに なる' },
+    { id: 'chirimo', kind: 'kotowaza', title: 'ちりも積もれば山となる', reading: 'ちりもつもればやまとなる', lines: ['ちりも', 'つもれば', '山となる'], meaning: '小さな ものも あつまれば 大きく なる' },
+    { id: 'tokiwa', kind: 'kotowaza', title: '時は金なり', reading: 'ときはかねなり', lines: ['時は', '金なり'], meaning: '時間は お金と おなじくらい たいせつ' },
+    { id: 'naseba', kind: 'kotowaza', title: 'なせば なる', reading: 'なせばなる', lines: ['なせば', 'なる'], meaning: 'やろうと すれば きっと できる' },
+    { id: 'narau', kind: 'kotowaza', title: '習うより慣れよ', reading: 'ならうよりなれよ', lines: ['ならうより', 'なれよ'], meaning: 'おそわるより じぶんで やって なれよう' },
+    { id: 'daiwa', kind: 'kotowaza', title: '大は小をかねる', reading: 'だいはしょうをかねる', lines: ['大は小を', 'かねる'], meaning: '大きい ものは 小さい ものの かわりにも なる' },
+    { id: 'zenwa', kind: 'kotowaza', title: '善は急げ', reading: 'ぜんはいそげ', lines: ['ぜんは', 'いそげ'], meaning: 'よいと おもった ことは すぐに やろう' },
+    { id: 'ichiwo', kind: 'kotowaza', title: '一を聞いて十を知る', reading: 'いちをきいてじゅうをしる', lines: ['一をきいて', '十をしる'], meaning: 'すこし きいただけで ぜんぶ わかる ほど かしこい' },
     // 英単語：大文字。reading はカタカナ、meaning は ひらがな。閉じた部分のある字（A B D O P Q R）を含む短い単語
     { id: 'cat', kind: 'eigo', title: 'CAT', reading: 'キャット', meaning: 'ねこ' },
     { id: 'dog', kind: 'eigo', title: 'DOG', reading: 'ドッグ', meaning: 'いぬ' },
@@ -457,13 +490,23 @@
     { id: 'happy', kind: 'eigo', title: 'HAPPY', reading: 'ハッピー', meaning: 'しあわせ' },
     { id: 'dream', kind: 'eigo', title: 'DREAM', reading: 'ドリーム', meaning: 'ゆめ' },
     { id: 'friend', kind: 'eigo', title: 'FRIEND', reading: 'フレンド', meaning: 'ともだち' },
-    // イラスト：閉じた部分（窓・目・花びらなど）が複数ある単純な線画
-    { id: 'ie', kind: 'illust', title: 'いえ', reading: 'いえ' },
-    { id: 'sakana', kind: 'illust', title: 'さかな', reading: 'さかな' },
-    { id: 'kuruma', kind: 'illust', title: 'くるま', reading: 'くるま' },
-    { id: 'hana', kind: 'illust', title: 'はな', reading: 'はな' },
-    { id: 'hoshi', kind: 'illust', title: 'ほし', reading: 'ほし' },
-    { id: 'roketto', kind: 'illust', title: 'ロケット', reading: 'ろけっと' }
+    // れきし（第6期）：文化・学問・発明・探検の人物。title は名前（日本の人は漢字、海外の人はカタカナ）、reading はひらがな／カタカナ。
+    // 漢字の名前は地図ではつぶれるので、lines は ひらがな／カタカナの名前と 年（全角の数字。0・4・6・8・9 の輪が部屋になる）。
+    { id: 'himiko', kind: 'rekishi', title: '卑弥呼', reading: 'ひみこ', lines: ['ひみこ', '２３９'], meaning: '239年 中国に つかいを おくった くにの 女王' },
+    { id: 'shotoku', kind: 'rekishi', title: '聖徳太子', reading: 'しょうとくたいし', lines: ['しょうとく', 'たいし', '６０４'], meaning: '604年 十七条の憲法を つくった' },
+    { id: 'murasaki', kind: 'rekishi', title: '紫式部', reading: 'むらさきしきぶ', lines: ['むらさき', 'しきぶ'], meaning: '1000年ごろ 「げんじものがたり」を かいた' },
+    { id: 'seisho', kind: 'rekishi', title: '清少納言', reading: 'せいしょうなごん', lines: ['せいしょう', 'なごん'], meaning: '1000年ごろ 「まくらのそうし」を かいた' },
+    { id: 'basho', kind: 'rekishi', title: '松尾芭蕉', reading: 'まつおばしょう', lines: ['まつお', 'ばしょう', '１６８９'], meaning: '1689年 「おくのほそ道」の たびに でた' },
+    { id: 'tadataka', kind: 'rekishi', title: '伊能忠敬', reading: 'いのうただたか', lines: ['いのう', 'ただたか', '１８００'], meaning: '1800年 日本じゅうを あるいて 地図を つくりはじめた' },
+    { id: 'hokusai', kind: 'rekishi', title: '葛飾北斎', reading: 'かつしかほくさい', lines: ['かつしか', 'ほくさい'], meaning: '1831年ごろ 富士山の 絵を たくさん かいた' },
+    { id: 'noguchi', kind: 'rekishi', title: '野口英世', reading: 'のぐちひでよ', lines: ['のぐち', 'ひでよ', '１９１８'], meaning: '1918年 南アメリカで おうねつびょうを しらべた' },
+    { id: 'kenji', kind: 'rekishi', title: '宮沢賢治', reading: 'みやざわけんじ', lines: ['みやざわ', 'けんじ', '１９２４'], meaning: '1924年 はじめての どうわの 本を だした' },
+    { id: 'galileo', kind: 'rekishi', title: 'ガリレオ', reading: 'ガリレオ', lines: ['ガリレオ', '１６０９'], meaning: '1609年 ぼうえんきょうで 月や 星を しらべた' },
+    { id: 'newton', kind: 'rekishi', title: 'ニュートン', reading: 'ニュートン', lines: ['ニュートン', '１６８７'], meaning: '1687年 「いんりょく」の きまりを 本に まとめた' },
+    { id: 'edison', kind: 'rekishi', title: 'エジソン', reading: 'エジソン', lines: ['エジソン', '１８７９'], meaning: '1879年 ながく ひかる 電球を つくった' },
+    { id: 'wright', kind: 'rekishi', title: 'ライト兄弟', reading: 'ライトきょうだい', lines: ['ライト', 'きょうだい', '１９０３'], meaning: '1903年 はじめて ひこうきで 空を とんだ' },
+    { id: 'curie', kind: 'rekishi', title: 'キュリー', reading: 'キュリー', lines: ['キュリー', '１８９８'], meaning: '1898年 ラジウムを 見つけた' },
+    { id: 'armstrong', kind: 'rekishi', title: 'アームストロング', reading: 'アームストロング', lines: ['アーム', 'ストロング', '１９６９'], meaning: '1969年 はじめて 月の 上を あるいた' }
   ];
   // 字の形はフォントで描く。この PC（Windows：游ゴシック など）と iPad（ヒラギノ）で形・太さが違うので、
   // 1) 一般的なフォントの並びを使い、2) 描いたあとに線の太さを測って、決まった太さ（地図の画素で STROKE_PX）にそろえる。
@@ -475,8 +518,6 @@
   var STROKE_MAX_CUT = 1.2;  // 細くする量の上限（地図の画素）
   var TEXT_ASPECT = 2.2;     // 絵の縦横比の上限（細長すぎる地図にしない。足りない所は白い余白）
   var SCALE = 10;            // 見本の絵：地図の1画素 = 絵の10px
-  var S = 640;               // イラストの絵の大きさ（画素）
-  var LW = 18;               // イラストの線の太さ（画像1画素=10px の約2.6画素分。縮小しても途切れない）
 
   function charsOf(str) { return Array.from ? Array.from(str) : str.split(''); }
   function textLines(def) {
@@ -553,71 +594,6 @@
     return c;
   }
 
-  // イラストの道具：形を白で塗ってから黒い太線でなぞる（下にある線を隠せる）
-  function shape(g, path, white) {
-    g.beginPath(); path(g);
-    if (white !== false) { g.fillStyle = '#fff'; g.fill(); }
-    g.strokeStyle = '#000'; g.lineWidth = LW; g.lineJoin = 'round'; g.lineCap = 'round'; g.stroke();
-  }
-  function poly(pts) { return function (g) { g.moveTo(pts[0][0], pts[0][1]); for (var i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]); g.closePath(); }; }
-  function circle(x, z, r) { return function (g) { g.arc(x, z, r, 0, Math.PI * 2); }; }
-  function ellipse(x, z, rx, rz, rot) { return function (g) { g.ellipse(x, z, rx, rz, rot || 0, 0, Math.PI * 2); }; }
-  function line(g, x0, z0, x1, z1) { g.beginPath(); g.moveTo(x0, z0); g.lineTo(x1, z1); g.strokeStyle = '#000'; g.lineWidth = LW; g.lineCap = 'round'; g.stroke(); }
-
-  var ILLUST = {
-    ie: function (g) { // いえ：やね・かべ・ドア・まど
-      shape(g, poly([[160, 305], [500, 305], [500, 535], [160, 535]]));     // かべ
-      shape(g, poly([[125, 310], [330, 140], [535, 310]]));                 // やね
-      shape(g, poly([[215, 405], [305, 405], [305, 535], [215, 535]]));     // ドア
-      shape(g, poly([[360, 380], [440, 380], [440, 460], [360, 460]]));     // まど
-    },
-    sakana: function (g) { // さかな：しっぽ・ひれ・からだ・め
-      shape(g, poly([[420, 330], [550, 220], [550, 440]]));                 // しっぽ
-      shape(g, poly([[250, 235], [320, 140], [390, 235]]));                 // せびれ
-      shape(g, ellipse(290, 330, 175, 135));                                // からだ
-      shape(g, circle(215, 305, 42));                                       // め
-    },
-    kuruma: function (g) { // くるま：からだ・うえの へや・まど2つ・タイヤ2つ
-      shape(g, poly([[185, 300], [245, 190], [405, 190], [465, 300]]));     // うえの へや
-      line(g, 325, 195, 325, 300);                                          // まどの しきり
-      shape(g, poly([[90, 300], [550, 300], [550, 430], [90, 430]]));       // からだ
-      shape(g, circle(210, 430, 62));                                       // タイヤ
-      shape(g, circle(430, 430, 62));
-    },
-    hana: function (g) { // はな：はなびら5つ・まんなか・くき・は2まい
-      line(g, 320, 340, 320, 560);                                          // くき
-      shape(g, function (g) { g.moveTo(320, 500); g.quadraticCurveTo(250, 380, 140, 420); g.quadraticCurveTo(190, 540, 320, 500); }); // は
-      shape(g, function (g) { g.moveTo(320, 450); g.quadraticCurveTo(390, 330, 500, 370); g.quadraticCurveTo(450, 490, 320, 450); });
-      for (var i = 0; i < 5; i++) {                                         // はなびら
-        var a = -Math.PI / 2 + i * Math.PI * 2 / 5;
-        shape(g, circle(320 + Math.cos(a) * 98, 220 + Math.sin(a) * 98, 56));
-      }
-      shape(g, circle(320, 220, 52));                                       // まんなか
-    },
-    hoshi: function (g) { // ほし：5つの とがりと まんなか
-      var pts = [];
-      for (var i = 0; i < 5; i++) { var a = -Math.PI / 2 + i * Math.PI * 4 / 5; pts.push([320 + Math.cos(a) * 250, 340 + Math.sin(a) * 250]); }
-      g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
-      for (var k = 1; k < 5; k++) g.lineTo(pts[k][0], pts[k][1]);
-      g.closePath(); g.strokeStyle = '#000'; g.lineWidth = LW; g.lineJoin = 'round'; g.lineCap = 'round'; g.stroke();
-    },
-    roketto: function (g) { // ロケット：ほのお・はね2つ・からだ・まど
-      g.save(); g.translate(32, 24); g.scale(0.9, 0.9);
-      shape(g, poly([[255, 455], [385, 455], [320, 585]]));                 // ほのお
-      shape(g, poly([[245, 285], [100, 480], [245, 445]]));                 // はね
-      shape(g, poly([[395, 285], [540, 480], [395, 445]]));
-      shape(g, function (g) { g.moveTo(320, 70); g.quadraticCurveTo(460, 200, 420, 455); g.lineTo(220, 455); g.quadraticCurveTo(180, 200, 320, 70); }); // からだ
-      shape(g, circle(320, 255, 50));                                       // まど
-      g.restore();
-    }
-  };
-  function drawIllust(def) {
-    var c = newCanvas(S, S), g = c.getContext('2d');
-    g.fillStyle = '#fff'; g.fillRect(0, 0, S, S);
-    ILLUST[def.id](g);
-    return c;
-  }
-
   function findPreset(id) {
     for (var i = 0; i < PRESETS.length; i++) if (PRESETS[i].id === id) return PRESETS[i];
     return PRESETS[0];
@@ -625,7 +601,7 @@
   // 見本の元の絵（canvas）。確認用にも使う。
   function presetCanvas(id) {
     var def = findPreset(id);
-    return def.kind === 'illust' ? drawIllust(def) : drawText(def);
+    return drawText(def);
   }
   function fromPreset(id, opts) {
     var def = findPreset(id);
@@ -634,13 +610,32 @@
     o.binary = true;
     return fromCanvas(presetCanvas(def.id), def.title, def.reading, o);
   }
+  // 第6期：連戦の順番。kind の見本から n 個を重ならずにランダムに選んで id の配列を返す。
+  // 足りなければ一巡ごとに並べ直して足す（一巡の切れ目で同じものが続かないようにする）。kind が 'all' なら全部から。
+  // rand：0〜1 の乱数の関数（省略すると MapGen._rand）
+  function pickSeries(kind, n, rand) {
+    var r = typeof rand === 'function' ? rand : rnd;
+    var pool = PRESETS.filter(function (p) { return kind === 'all' || p.kind === kind; }).map(function (p) { return p.id; });
+    n = Math.max(0, Math.floor(+n || 0));
+    var out = [];
+    if (!pool.length) return out;
+    while (out.length < n) {
+      var a = pool.slice();
+      for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(r() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; }
+      if (out.length && a.length > 1 && a[0] === out[out.length - 1]) { var t2 = a[0]; a[0] = a[a.length - 1]; a[a.length - 1] = t2; }
+      for (var k = 0; k < a.length && out.length < n; k++) out.push(a[k]);
+    }
+    return out;
+  }
 
   /* ===== M10. 公開 ===== */
   var api = window.MapGen = {
     GEMS: GEMS,
     _rand: Math.random,   // テスト用：差し替えて種を固定できる
-    presets: PRESETS.map(function (p) { var o = { id: p.id, title: p.title, reading: p.reading, kind: p.kind }; if (p.meaning) o.meaning = p.meaning; return o; }),
-    _textInfo: function (id) { var info = {}, def = findPreset(id); if (def.kind !== 'illust') drawText(def, info); return info; }, // テスト用：字の線の太さなど
+    presets: PRESETS.map(function (p) { return { id: p.id, title: p.title, reading: p.reading, kind: p.kind, meaning: p.meaning }; }),
+    KINDS: ['yoji', 'kotowaza', 'eigo', 'rekishi'],
+    pickSeries: pickSeries,
+    _textInfo: function (id) { var info = {}; drawText(findPreset(id), info); return info; }, // テスト用：字の線の太さなど
     fromPreset: fromPreset,
     presetCanvas: presetCanvas,
     fromFile: fromFile,

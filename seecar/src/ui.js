@@ -1,13 +1,18 @@
-// ui.js : 「見つけて！PixSee v10.0」の画面と操作。6ステート、ボタン、モーダル、カウントダウン、獲得宣言、擬音、ソナー、スワイプ、全体の配線。
+// ui.js : 「見つけて！PixSee v11.0」の画面と操作。7ステート（boot・title・setting・play・ending・total・quit）、ボタン、モーダル、カウントダウン、
+// 獲得宣言、擬音、ソナー、スワイプ、上の帯（ことばの いみ）、連戦（1・3・5・10かい）、そら視点の 安全な四角（World.setSafeArea）、全体の配線。
 // 公開するのは window.App だけ。World / MapGen / Net / Sfx / SeekerModel が無くても落ちないよう、すべて call() 経由で呼ぶ。
 (function () {
   'use strict';
 
   /* ===== U01. 定数と小さな道具 ===== */
-  var VERSION = 'v10.0';
+  var VERSION = 'v11.0';
   var INK = '#2b2f3a';
-  var CAM_N = 4;                                        // 視点の数（0 め／1 おいかけ／2 みわたし／3 そら）
-  var CAM_LABEL = ['め', 'おいかけ', 'みわたし', 'そら']; // 視点の名前（ボタンには いまの視点の名前を出す）
+  // 視点の名前（ボタンには いまの視点の名前を出す）。第6期は 3つ（0 おいかけ／1 みわたし／2 そら）。
+  // World.CAMERAS が あれば その順（古い World の 4つ ['め',…] でも うごく）
+  var CAM_FALLBACK = ['おいかけ', 'みわたし', 'そら'];
+  function camNames() { var c = prop('World', 'CAMERAS'); return (c && c.length) ? c : CAM_FALLBACK; }
+  function chaseCam() { var i = camNames().indexOf('おいかけ'); return i >= 0 ? i : 0; }
+  var SERIES_NS = [1, 3, 5, 10];                        // 連戦の かいすう
   var LEVELS = ['easy', 'normal', 'hard'];
   var LEVEL_NAME = { easy: 'やさしい', normal: 'ふつう', hard: 'むずかしい' };
   var SPEEDS = ['fast', 'normal', 'slow'];               // はやい（×1.5）／ふつう（×1.25）／ゆっくり（×1.0 ＝ v9 の速さ）
@@ -23,14 +28,15 @@
   var ANN_SEC = 3.5;          // 獲得宣言の ながさ（秒）
   var ANN_FAILSAFE = 6.0;     // クライアント：ホストの resume が来なくても ここで解く（秒）
   var READY_FAILSAFE = 10000; // ホスト：クライアントの ready が来なくても カウントダウンを始める（ミリ秒）
-  // プレイの曲（Sfx.PLAY_TRACKS が無いときの控え）。既定は げんき
-  var TRACKS_FALLBACK = [{ name: 'genki', label: 'げんき' }, { name: 'yukai', label: 'ゆかい' }, { name: 'nonbiri', label: 'のんびり' }, { name: 'iyashi', label: 'いやし' }];
+  // 曲（Sfx.PLAY_TRACKS が無いときの控え）。既定は わくわく。タイトル・せってい・プレイで 同じ曲（settings.bgm）
+  var TRACKS_FALLBACK = [{ name: 'wakuwaku', label: 'わくわく' }, { name: 'genki', label: 'げんき' }, { name: 'kakkoii', label: 'かっこいい' }, { name: 'shissou', label: 'しっそう' },
+    { name: 'yukai', label: 'ゆかい' }, { name: 'nonbiri', label: 'のんびり' }, { name: 'iyashi', label: 'いやし' }];
   // スワイプの感度：ステージの横幅の 1/3 を なぞると 90度（＝ 横幅いっぱいで 270度）。
   // World.swipeTurn(dx) は「dx × SWIPE_GAIN（ラジアン）」回すので、UI で倍率を掛ける（SWIPE_GAIN は world.js では π）
   var SWIPE_TURN_PER_WIDTH = Math.PI * 1.5;
   var SWIPE_START = 1.2;      // なぞり始めの しきい値（cqmin）。これより小さい ゆれは 無視
-  var MAP_KINDS = [            // ちずの種類（見出し・タブの順）
-    { kind: 'yoji', name: 'よじじゅくご' }, { kind: 'kotowaza', name: 'ことわざ' }, { kind: 'eigo', name: 'えいご' }, { kind: 'illust', name: 'イラスト' }];
+  var MAP_KINDS = [            // ちずの種類（見出し・タブの順）。第6期：イラストを なくし れきし を たした
+    { kind: 'yoji', name: 'よじじゅくご' }, { kind: 'kotowaza', name: 'ことわざ' }, { kind: 'eigo', name: 'えいご' }, { kind: 'rekishi', name: 'れきし' }];
   var ONO_TEXT = { jump: 'ビョーン！', drill: 'ゴゴゴゴゴ', bump: 'ガン！', 'break': 'ガラッ' };
   var doc = document;
 
@@ -59,30 +65,35 @@
   var uid = 0; function nid(p) { return p + (++uid); }
 
   /* ===== U02. 設定と記録（localStorage。読めなくても既定値で動く） ===== */
-  // 保存は 'pixsee.settings'。v10 から 版の番号 v を入れる。v の無い（v9 までの）保存を読んだときは、
-  // swipeRev と search だけ 新しい既定（はんたい・ソナーだけ）にする（いろ・むずかしさ などは そのまま引きつぐ）
-  var KEY_SET = 'pixsee.settings', KEY_REC = 'pixsee.record', SET_VER = 10;
+  // 保存は 'pixsee.settings'。版の番号 v を入れる（第6期は v:11）。
+  //   v の無い（v9 までの）保存：swipeRev と search を 新しい既定（はんたい・ソナーだけ）に。
+  //   v<11 の保存：おんがく（bgm）を 新しい既定の わくわく に（ほかの値は そのまま引きつぐ）
+  var KEY_SET = 'pixsee.settings', KEY_REC = 'pixsee.record', SET_VER = 11;
   function lsGet(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { window.localStorage.setItem(k, v); } catch (e) {} }
   function readJSON(k) { try { var t = lsGet(k); return t ? JSON.parse(t) : null; } catch (e) { return null; } }
-  function defaultSettings() { return { swipeRev: true, binary: false, level: 'normal', palette: 0, search: 'sonar', speed: 'normal', bgm: 'genki' }; }
+  function defaultSettings() { return { swipeRev: true, binary: false, level: 'normal', palette: 0, search: 'sonar', speed: 'normal', bgm: 'wakuwaku', rounds: 1 }; }
   function playTracks() {
     var t = prop('Sfx', 'PLAY_TRACKS');
     if (t && t.length) { var ok = t.filter(function (x) { return x && typeof x.name === 'string'; }); if (ok.length) return ok.map(function (x) { return { name: x.name, label: x.label || x.name }; }); }
     return TRACKS_FALLBACK;
   }
   function trackOk(n) { return typeof n === 'string' && playTracks().some(function (t) { return t.name === n; }); }
+  // いま ならす曲：せっていの曲（Sfx に その曲が 無ければ 一覧の さいしょ）
+  function curTrack() { return trackOk(settings.bgm) ? settings.bgm : playTracks()[0].name; }
   function loadSettings() {
     var d = defaultSettings(), o = readJSON(KEY_SET);
     if (o && typeof o === 'object') {
-      var cur = o.v === SET_VER;                       // v10 の保存か
-      if (cur && typeof o.swipeRev === 'boolean') d.swipeRev = o.swipeRev;
+      var v = typeof o.v === 'number' ? o.v : 0;
+      var since10 = v >= 10;                           // v10 からの保存（スワイプ・さがしかたは そのまま）
+      if (since10 && typeof o.swipeRev === 'boolean') d.swipeRev = o.swipeRev;
       if (typeof o.binary === 'boolean') d.binary = o.binary;
       if (LEVELS.indexOf(o.level) >= 0) d.level = o.level;
       if (typeof o.palette === 'number' && o.palette >= 0 && o.palette <= 9) d.palette = Math.floor(o.palette);
-      if (cur && (o.search === 'light' || o.search === 'sonar')) d.search = o.search;
+      if (since10 && (o.search === 'light' || o.search === 'sonar')) d.search = o.search;
       if (SPEEDS.indexOf(o.speed) >= 0) d.speed = o.speed;
-      if (trackOk(o.bgm)) d.bgm = o.bgm;
+      if (v >= SET_VER && typeof o.bgm === 'string' && TRACKS_FALLBACK.concat(playTracks()).some(function (t) { return t.name === o.bgm; })) d.bgm = o.bgm; // v<11 は わくわく
+      if (SERIES_NS.indexOf(o.rounds) >= 0) d.rounds = o.rounds;
     }
     return d;
   }
@@ -364,7 +375,9 @@
     jumpdrill: '<svg viewBox="0 0 64 64"><rect x="4" y="52" width="56" height="10" rx="3.500" fill="#e2a96c"/><rect x="4" y="52" width="56" height="4" rx="2" fill="#efc08c"/><path d="M22 52v10M42 52v10" stroke="#c98e52" stroke-width="2"/>' +
       '<path d="M18 22h28L32 54z" fill="#2a9fd4"/><path d="M18 22h14v32z" fill="#5cc0ec"/><path d="M23 29 41 25M27 38 38 35" stroke="#ffd54f" stroke-width="3.500" stroke-linecap="round"/>' +
       '<path d="M10 18A24 22 0 0 1 54 18" fill="none" stroke="#b83a5c" stroke-width="5" stroke-linecap="round"/>' +
-      '<path d="M46 8 57 17 43 21z" fill="#b83a5c"/></svg>',
+      '<path d="M46 8 57 17 43 21z" fill="#b83a5c"/>' +
+      // 上むきの 矢印（ジャンプの 役も あると わかるように。みじかく おすと ジャンプ）
+      '<path d="M7 47V30" stroke="#ff9800" stroke-width="5" stroke-linecap="round"/><path d="M7 21l7.500 10h-15z" fill="#ff9800"/></svg>',
     swipe: '<svg viewBox="0 0 48 48"><path d="M5 24h38M13 15 5 24l8 9M35 15l8 9-8 9" fill="none" stroke="#2a9fd4" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="24" r="7" fill="#ff9800"/></svg>',
     bw: '<svg viewBox="0 0 48 48"><rect x="3" y="6" width="42" height="36" rx="7" fill="#fff"/><path d="M24 6h14a7 7 0 0 1 7 7v22a7 7 0 0 1-7 7H24z" fill="' + INK + '"/><circle cx="14" cy="18" r="4" fill="' + INK + '"/><path d="M8 36l8-8 5 5" fill="none" stroke="' + INK + '" stroke-width="3.500" stroke-linecap="round"/><rect x="3" y="6" width="42" height="36" rx="7" fill="none" stroke="#d8cdb8" stroke-width="2"/></svg>',
     trophy: '<svg viewBox="0 0 48 48"><path d="M14 5h20v14a10 10 0 0 1-20 0z" fill="#ffd54f"/><path d="M14 9H7c0 8 3 12 8 13M34 9h7c0 8-3 12-8 13" fill="none" stroke="#f5bf1f" stroke-width="3.500" stroke-linecap="round"/><rect x="21" y="28" width="6" height="9" fill="#f5a623"/><rect x="13" y="37" width="22" height="7" rx="2.500" fill="#ff9800"/><path d="M18 8v9" stroke="#fff" stroke-width="2.500" stroke-linecap="round" opacity=".7"/></svg>',
@@ -424,7 +437,8 @@
   };
   // カメラの絵
   // カメラの絵：0 め（目）／1 おいかけ（シーカー）／2 みわたし（ななめ上から見た 地図）／3 そら（真上から見た 地図）
-  function camIcon(m, p) {
+  function camIcon(name, p) {
+    var m = ({ 'め': 0, 'おいかけ': 1, 'みわたし': 2, 'そら': 3 })[name]; if (m === undefined) m = 1;
     if (m === 0) return '<svg viewBox="0 0 48 48"><path d="M3 24C10 12 38 12 45 24 38 36 10 36 3 24z" fill="#fff"/><path d="M3 24C10 12 38 12 45 24" fill="none" stroke="#c9d6e0" stroke-width="2"/><circle cx="24" cy="24" r="9" fill="#3be8a0"/><circle cx="24" cy="24" r="4.500" fill="' + INK + '"/><circle cx="21" cy="21" r="2.400" fill="#fff"/></svg>';
     if (m === 1) return mascot(p);
     if (m === 2) return '<svg viewBox="0 0 48 48"><path d="M10 17h28l8 23H2z" fill="#e3f4fc"/><path d="M6 28.500h36M24 17v23M17 17l-4.500 23M31 17l4.500 23" stroke="#8cc8e6" stroke-width="2.500" fill="none"/><path d="M14 30h9l-.5 8h-10z" fill="' + p.body + '"/><path d="M31.500 19.500h5l1.500 6h-5.500z" fill="#ffd54f"/><path d="M24 3v8m-4-4 4 4 4-4" stroke="#ff9800" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -448,14 +462,31 @@
     });
     box.innerHTML = h;
   }
-  // タイトルの左右の島（シーカーが乗っている）
-  function buildHeroIsles() {
-    var me = settings.palette, other = cpuPalette(me);
-    var l = $('hero-l'), r = $('hero-r');
-    if (l) l.innerHTML = island(slab(3, 3, 'grass').concat([[2, 0, 1, 'orange'], [2, 0, 2, 'gold'], [0, 0, 1, 'sky'], [1, 0, 1, 'cream']]), 20,
-      function (at) { var p = at(1, 2, 0); return nest(mascot(pal(me)), (p.x - 33).toFixed(1), (p.y - 54).toFixed(1), 66, 57.5); });
-    if (r) r.innerHTML = island(slab(3, 3, 'grass').concat([[0, 0, 1, 'sky'], [0, 0, 2, 'cream'], [2, 0, 1, 'gold'], [0, 1, 1, 'pink']]), 20,
-      function (at) { var p = at(2, 2, 0), g = at(0, 0, 2); return nest(mascot(pal(other)), (p.x - 33).toFixed(1), (p.y - 54).toFixed(1), 66, 57.5) + gemMini(g.x, g.y - 20, 9, '#ef6c8f'); });
+  // タイトル（第6期 1a・1b）：かたむいた ロゴ（字ごとに 色）・大きな ピクシー（島の上で ふわふわ）・ただよう 丸・星・宝石。
+  // どれも この中の 絵（CSS と SVG）。よその ゲームの 絵・ロゴは まねしない
+  var TL_LETTERS = [['P', '#ff9800'], ['i', '#2a9fd4'], ['x', '#ffc928'], ['S', '#ef6c8f'], ['e', '#3dbb85'], ['e', '#9b6fd6']];
+  function titleLogoHTML() {
+    return '<div class="tl-pill">見つけて！</div><div class="tl-word">' + TL_LETTERS.map(function (l, k) {
+      return '<b style="--k:' + k + '"><i style="--c:' + l[1] + ';--d:' + shade(l[1], -0.32) + '">' + l[0] + '</i></b>';
+    }).join('') + '</div>';
+  }
+  // ただよう かざり：[x, y, 大きさ（cqmin）, 種類, 色, 周期（秒）]。ロゴ・ピクシー・ボタンの 上には 大きく かからない 場所
+  var TDECO = [
+    [34, 4.5, 5, 'star', '#ffd54f', 9], [52, 11, 3.4, 'bub', '#9fd8f5', 11], [76, 5, 4, 'gem', '#ef6c8f', 10], [104, 9, 5.5, 'bub', '#ffc6d4', 12],
+    [128, 4, 3.6, 'star', '#ffffff', 8.5], [148, 16, 3, 'gem', '#3dbb85', 9.5], [6, 30, 4.4, 'bub', '#ffe48a', 13], [8, 62, 5.4, 'gem', '#2a9fd4', 11],
+    [22, 82, 4.2, 'star', '#ffd54f', 10], [40, 70, 3.6, 'bub', '#cfeefb', 12], [124, 80, 4.6, 'star', '#ff9800', 9], [147, 84, 4, 'bub', '#d9b0ff', 11.5],
+    [172, 44, 3.8, 'gem', '#ffae00', 10.5], [99, 64, 3.2, 'gem', '#9b59d0', 12]
+  ];
+  function buildTitleArt() {
+    var lg = $('tlogo'); if (lg && !lg.firstChild) lg.innerHTML = titleLogoHTML();
+    var body = $('tp-body'); if (body) body.innerHTML = mascot(pal(settings.palette));
+    var isle = $('tp-isle');
+    if (isle) isle.innerHTML = island(slab(5, 4, 'grass').concat(slab(5, 4, 'dirt', -1)).concat([[0, 0, 1, 'cream'], [1, 0, 1, 'sky'], [4, 0, 1, 'gold'], [4, 1, 1, 'orange'], [0, 3, 1, 'pink'], [4, 3, 1, 'mint'], [4, 0, 2, 'cream']]), 20);
+    var dc = $('tdeco');
+    if (dc && !dc.firstChild) dc.innerHTML = TDECO.map(function (d, i) {
+      var st = 'left:' + d[0] + 'cqmin;top:' + d[1] + 'cqmin;width:' + d[2] + 'cqmin;height:' + d[2] + 'cqmin;--c:' + d[4] + ';--d:' + d[5] + 's;--dl:-' + (i * 1.7).toFixed(1) + 's;--r:' + (i % 2 ? -10 : 10) + 'deg';
+      return '<i class="' + d[3] + '" style="' + st + '">' + (d[3] === 'gem' ? gemSvg(d[4], shade(d[4], 0.5)) : '') + '</i>';
+    }).join('');
   }
 
   /* ===== U05. 状態 ===== */
@@ -465,7 +496,9 @@
   var netRole = '', netOn = false, netTok = 0, netConnected = false, joined = false;
   var code = '', remotePal = null, netPals = null, netSearch = null;
   var sel = null, loading = false;
-  var map = null, myIndex = 0, camMode = 1, running = false, modalOpen = false, isPaused = false;
+  var map = null, myIndex = 0, camMode = 0, running = false, modalOpen = false, isPaused = false;
+  // 連戦：{ n, ids:[見本の id], i:いまの回（0から）, rounds:[{title, res, a, b, time}], kind }。1かいの ときは null
+  var series = null, pendingIds = null, queuedMap = null, queueTimer = 0, pickHead = '', lastSafe = null;
   var pressed = {}, guard = false, hostRetry = 0, recorded = false, ended = false, modalKind = 'quit', sw = null, tipTimer = 0, endTimer = 0, readyTimer = 0;
   var navKey = '', noticeTimer = 0;
   var remotePaused = false, sentPause = false; // 通信：ともだちが ホームのモーダルを開いている／自分が止めたことを 知らせたか
@@ -507,7 +540,7 @@
   }
   function releaseAll() { Object.keys(pressed).forEach(function (a) { if (pressed[a]) press(a, false); }); }
   function inputLocked() { return modalOpen || isPaused || ended || phase !== 'run'; }
-  // 押している間だけ効く操作ボタン（すすむ・ドリルアタック・ジャンプドリル。ジャンプも同じ部品で、World が押した瞬間だけ使う）
+  // 押している間だけ効く操作ボタン（すすむ・ドリルアタック・ジャンプドリル。第6期：ジャンプの ボタンは なく、ジャンプドリルを みじかく おすと ジャンプ）
   function hold(el, act) {
     var pid = null;
     el.addEventListener('pointerdown', function (e) {
@@ -540,7 +573,18 @@
       if (sub === 'error') return [{ label: 'もういちど', icon: 'again', kind: 'primary', fn: retry }];
       return [];
     }
-    if (state === 'ending') return [
+    if (state === 'ending') {
+      // 連戦：つぎの回へ（クライアントは ホストを まつ「まってね」）／さいごの回の あとは ごうけい
+      if (series && series.i < series.n - 1) {
+        if (opp === 'net' && netRole === 'join') return [{ label: 'まってね', icon: 'again', kind: 'secondary wait', fn: function () {} }];
+        return [{ label: 'つぎへ（' + (series.i + 2) + '/' + series.n + '）', icon: 'go', kind: 'primary', fn: nextRound }];
+      }
+      if (series) return [{ label: 'ごうけいを みる', icon: 'go', kind: 'primary', fn: showTotal }];
+      return [
+        { label: 'もういちど', icon: 'again', kind: 'primary', fn: again },
+        { label: 'おわる', icon: 'stop', kind: 'secondary', fn: function () { go('quit'); } }];
+    }
+    if (state === 'total') return [
       { label: 'もういちど', icon: 'again', kind: 'primary', fn: again },
       { label: 'おわる', icon: 'stop', kind: 'secondary', fn: function () { go('quit'); } }];
     if (state === 'quit') return [{ label: 'はじめから', icon: 'home', kind: 'primary', fn: function () { resetGame(); } }];
@@ -568,24 +612,30 @@
     var from = state;
     clearTimeout(endTimer); doc.body.classList.remove('endwait');
     if (from === 'play' && name !== 'play') { releaseAll(); leavePlayFx(); remotePaused = false; sentPause = false; if (els.waitnote) els.waitnote.classList.remove('on'); }
-    if (name === 'title' || name === 'quit') { stopGame(); closeNet(); gameMode = 'solo'; opp = ''; sel = null; loading = false; hideNotice(); }
+    if (name === 'title' || name === 'quit') { stopGame(); closeNet(); gameMode = 'solo'; opp = ''; sel = null; loading = false; hideNotice(); endSeries(); }
     if (name === 'ending') stopGame();
     state = name;
     doc.body.setAttribute('data-state', name);
     if (name !== 'setting') sub = 'how';
     if (from === 'play' && name !== 'play') { sw = null; hideTip(); }
-    if (name === 'title') { renderRecChip(); buildHeroIsles(); }
-    // BGM：タイトルと設定は 'title'。プレイは GO! まで鳴らさない。結果はジングル。Quit は全部止める
-    if (name === 'title' || name === 'setting') call('Sfx', 'bgm', 'title');
-    else if (name === 'play' || name === 'ending') call('Sfx', 'bgm', null);
+    if (name === 'title') buildTitleArt();
+    // BGM（第6期 7a）：タイトル・せってい・プレイは せっていの曲（settings.bgm）を ながしつづける（同じ名前なら Sfx が つづける）。
+    // 結果・ごうけいは ジングル。Quit は全部止める
+    if (name === 'title' || name === 'setting' || name === 'play') call('Sfx', 'bgm', curTrack());
+    else if (name === 'ending' || name === 'total') call('Sfx', 'bgm', null);
     else if (name === 'quit') call('Sfx', 'stopAll');
     if (name === 'ending') fillEnding.apply(null, [].slice.call(arguments, 1));
+    if (name === 'total') fillTotal();
+    if (name === 'ending' && queuedMap) { // クライアント：結果の 前に ホストの つぎの 地図が とどいていた
+      clearTimeout(queueTimer);
+      queueTimer = setTimeout(function () { var d = queuedMap; queuedMap = null; if (d && state === 'ending' && series) takeMap(d); }, 2500);
+    }
     if (from === 'play' && name !== 'play') applyPause(); // ともだちの一時停止は プレイの外へは もちこまない
     renderNav();
   }
   function leavePlayFx() {
     counting = false; phase = 'idle'; ann = null; annQueue = [];
-    doc.body.classList.remove('counting', 'announcing', 'frozen', 'camtop');
+    doc.body.classList.remove('counting', 'announcing', 'frozen', 'camtop', 'noband');
     gemGlowT = -1; clearTimeout(glowTimer); if (els.sonar) els.sonar.classList.remove('glow');
     call('Sfx', 'engine', 'idle', 0);
     clearOno();
@@ -611,7 +661,7 @@
     opp = o; sel = null; loading = false;
     if (o === 'cpu') { renderLevels(); setSub('level'); } else { netRole = ''; setSub('choice'); }
   }
-  function goPick(head) { sel = null; loading = false; renderCards(); renderPreview(); setSub('pick', head); rowEdges(); } // 列が 見えてから はしの ぼかし・矢印を きめる
+  function goPick(head) { sel = null; loading = false; pendingIds = null; pickHead = head || HEADS.pick; renderCards(); renderPreview(); setSub('pick', head); updatePickHead(); rowEdges(); } // 列が 見えてから はしの ぼかし・矢印を きめる
   function openSettings() { renderSettings(); enterSetting('opts'); }
   function backFromSetting() {
     var s = sub;
@@ -629,6 +679,7 @@
     go('title');
   }
   function again() {
+    endSeries();
     if (opp === 'net') { startHow(); return; }
     enterSetting('pick'); goPick();
   }
@@ -679,24 +730,21 @@
     for (var j = 0; j < sw2.length; j++) sw2[j].classList.toggle('on', +sw2[j].getAttribute('data-pal') === settings.palette);
     var h = function (id, t) { var e = $(id); if (e) e.textContent = t; };
     h('hint-swipeRev', settings.swipeRev ? 'みぎに なぞると ひだりを むく' : 'みぎに なぞると みぎを むく');
-    h('hint-binary', settings.binary ? 'しろと くろの 2いろに するよ' : 'いろの こさで ちずに するよ');
+    h('hint-binary', settings.binary ? 'しろと くろの 2いろ' : 'いろの こさで つくる');
     h('hint-search', settings.search === 'sonar' ? 'ひかりの はしらは でないよ' : 'たからの ばしょから ひかりが でるよ');
     h('hint-speed', { fast: 'シーカーも コンピューターも はやいよ', normal: 'ちょうど いい はやさだよ', slow: 'ゆっくり すすむよ' }[settings.speed] || '');
-    h('hint-bgm', 'えらぶと すこし ながれるよ');
+    // おんがくは えらぶと すぐ かわるので 説明の 行は ない（高さを とらない）
     var t = recTotals();
-    h('hint-record', 'ぜんぶで ' + t.all + 'かい あそんだよ');
+    h('hint-record', 'ぜんぶで ' + t.all + 'かい');
   }
   // ボタンの data-val を 設定の値に：さがしかた・スピード・おんがく は 文字のまま、ほかは 1/0 → true/false
   function optVal(k, raw) { return (k === 'search' || k === 'speed' || k === 'bgm') ? raw : (raw === '1'); }
   function setOpt(k, v) {
     settings[k] = v; saveSettings(); renderSettings();
-    if (k === 'bgm' && state === 'setting') previewTrack(v); // えらんだ曲を すこし 試しに鳴らす（設定を出ると タイトルの曲へ もどる）
+    // 第6期 7a：えらんだ曲に すぐ きりかえて、そのまま ながしつづける（試し鳴らしで もどさない。タイトル・プレイでも この曲）
+    if (k === 'bgm') call('Sfx', 'bgm', curTrack());
   }
-  function previewTrack(name) {
-    if (hasFn('Sfx', 'preview')) call('Sfx', 'preview', name, 6);
-    else call('Sfx', 'bgm', name);
-  }
-  // おんがくの ボタン（Sfx.PLAY_TRACKS の順。無ければ 控えの4曲）
+  // おんがくの ボタン（Sfx.PLAY_TRACKS の順。無ければ 控えの7曲）
   function buildTrackSeg() {
     var box = $('seg-bgm'); if (!box) return;
     box.innerHTML = '';
@@ -707,12 +755,8 @@
       box.appendChild(b);
     });
   }
-  function renderRecChip() {
-    var t = recTotals();
-    els.recchip.innerHTML = '<span class="rc-ico">' + SETICO.trophy + '</span><b>くらべっこ</b><span class="rc-n"></span>';
-    els.recchip.querySelector('.rc-n').textContent = 'きみ ' + t.me + ' ・ あいて ' + t.opp + ' ・ おなじ ' + t.same;
-  }
-  function resetRecord() { record = defaultRecord(); saveRecord(); renderSettings(); renderRecChip(); renderLevels(); }
+  // 第6期 1c：タイトルには くらべっこの きろくを 出さない（記録の 保存と、せっていの「きろくを けす」は そのまま）
+  function resetRecord() { record = defaultRecord(); saveRecord(); renderSettings(); renderLevels(); }
 
   /* ===== U11. ちずえらび（見本・よみこみ。きみの シーカーの プレビューつき） ===== */
   var thumbs = {};
@@ -734,8 +778,21 @@
   // （ブラウザの横スクロール：慣性・scroll-snap。iPad Safari でも うごくよう 列とその中は touch-action:pan-x。列では touchmove を止めない）。
   // 右はしの カードは 少しだけ 見えて「まだ つづく」ことが わかる。下に「ランダム」と「えを よみこむ」
   var mapTab = 'yoji', rowDragAt = 0;
-  function kindOf(p) { var k = p && p.kind; return (k === 'kotowaza' || k === 'eigo' || k === 'illust') ? k : 'yoji'; }
-  function allPresets() { var l = prop('MapGen', 'presets'); return (l && l.length) ? l.filter(function (p) { return p && p.id; }) : []; }
+  // 種類：yoji|kotowaza|eigo|rekishi（kind の無い 古い見本は yoji。イラストなど ほかの種類は 出さない）
+  function kindOf(p) { var k = p && p.kind; if (!k) return 'yoji'; return MAP_KINDS.some(function (m) { return m.kind === k; }) ? k : ''; }
+  function allPresets() { var l = prop('MapGen', 'presets'); return (l && l.length) ? l.filter(function (p) { return p && p.id && kindOf(p); }) : []; }
+  function presetById(id) { return allPresets().filter(function (q) { return q.id === id; })[0] || null; }
+  function kindName(k) { var m = MAP_KINDS.filter(function (x) { return x.kind === k; })[0]; return m ? m.name : ''; }
+  // れきしの カードに 小さく 出す 年（いみの 文の さいしょの「〇〇年」）
+  function yearOf(t) { var m = /(\d+)\s*年/.exec(String(t || '')); return m ? m[1] + '年' : ''; }
+  // 人の 名前を 2行に（「・」や 空白で。無ければ まん中で）
+  function nameLines(t) {
+    t = String(t || ''); if (t.length <= 6) return [t];
+    var at = -1, half = t.length / 2;
+    for (var i = 1; i < t.length; i++) if (/[・\s]/.test(t.charAt(i)) && (at < 0 || Math.abs(i - half) < Math.abs(at - half))) at = i;
+    if (at > 0) return [t.slice(0, t.charAt(at) === '・' ? at + 1 : at).trim(), t.slice(at + 1).trim()];
+    var k = Math.ceil(half); return [t.slice(0, k), t.slice(k)];
+  }
   // ことわざの 字を 行に わける（1行 6字まで。空白、または ひらがな→漢字 の かわりめで わける。それが無ければ 6字で）
   //   例：石の上にも／三年、ちりも／積もれば／山となる、好きこそ物の／上手なれ
   function splitLines(t, max) {
@@ -759,19 +816,19 @@
   function cardFor(p) {
     var k = kindOf(p), c = doc.createElement('button');
     c.type = 'button'; c.tabIndex = -1; c.className = 'card ' + k; c.setAttribute('data-id', p.id); c.setAttribute('data-kind', k);
-    var th = k === 'illust' ? thumb(p.id) : '';
-    var pic = th ? '<i class="ic"><img alt="" src="' + th + '"></i>' : (k === 'illust' && ILLUST[p.title] ? '<i class="ic">' + ILLUST[p.title] + '</i>' : '');
-    c.innerHTML = pic + '<span class="kan"></span><span class="yomi"></span>' + (k === 'eigo' ? '<span class="mean"></span>' : '');
+    var mean = k === 'eigo' ? (p.meaning || '') : (k === 'rekishi' ? yearOf(p.meaning) : '');
+    c.innerHTML = '<span class="kan"></span><span class="yomi"></span>' + (mean ? '<span class="mean"></span>' : '');
     var kan = c.querySelector('.kan');
-    if (k === 'kotowaza') {
-      var ls = twoLines(p.title);
-      ls.forEach(function (ln, i) { if (i) kan.appendChild(doc.createElement('br')); kan.appendChild(doc.createTextNode(ln)); });
-      kan.classList.toggle('two', ls.length === 2); kan.classList.toggle('three', ls.length > 2);
+    var lines = k === 'kotowaza' ? twoLines(p.title) : (k === 'rekishi' ? nameLines(p.title) : null);
+    if (lines) {
+      lines.forEach(function (ln, i) { if (i) kan.appendChild(doc.createElement('br')); kan.appendChild(doc.createTextNode(ln)); });
+      kan.classList.toggle('two', lines.length === 2); kan.classList.toggle('three', lines.length > 2);
+      if (k === 'rekishi') kan.classList.toggle('long', lines.length === 1 && String(p.title || '').length >= 5);
     } else { kan.textContent = p.title; if (k === 'eigo') kan.classList.toggle('long', String(p.title || '').length >= 6); }
-    var yo = k === 'illust' ? '' : (p.reading || '');
+    var yo = p.reading || '';
     if (yo && yo.replace(/\s/g, '') === String(p.title || '').replace(/\s/g, '')) yo = '';
     setYomi(c.querySelector('.yomi'), yo, k === 'kotowaza');
-    if (k === 'eigo') c.querySelector('.mean').textContent = p.meaning || '';
+    if (mean) c.querySelector('.mean').textContent = mean;
     tap(c, function () { if (Date.now() - rowDragAt < 300) return; choosePreset(p); });
     return c;
   }
@@ -842,6 +899,7 @@
     for (var j = 0; j < rows.length; j++) rows[j].classList.toggle('on', rows[j].getAttribute('data-kind') === kind);
     if (user) { var r = curRow(); if (r) r.scrollLeft = 0; }
     rowEdges();
+    updatePickHead();
   }
   // 列の はし：まだ 先が あるときは 右（左）を うすく ぼかし、矢印を出す
   function rowEdges() {
@@ -873,90 +931,181 @@
       if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { row.scrollLeft += e.deltaY; e.preventDefault(); }
     }, { passive: false });
   }
-  // ランダム：見本の中から 1つ えらび、カードを おしたときと おなじように すすむ（その種類の タブへ うつり、カードを 見えるところへ）
+  // ランダム：1かいの ときは 見本の中から 1つ えらび、カードを おしたときと おなじように すすむ（その種類の タブへ うつり、カードを 見えるところへ）。
+  // 3かい 以上の ときは えらんでいる 種類（タブ）から n かい ぶんを MapGen.pickSeries で えらび、1かいめの カードを えらぶ
   function pickRandom() {
     var list = allPresets(); if (!list.length || loading) return;
-    var cur = sel && sel.id, pool = list.filter(function (p) { return p.id !== cur; });
-    if (!pool.length) pool = list;
-    var p = pool[Math.floor(Math.random() * pool.length)];
+    var p, n = roundsN();
+    if (n > 1) {
+      var ids = seriesIds(mapTab, n, null);
+      p = presetById(ids[0]); if (!p) return;
+      choosePreset(p, ids);
+    } else {
+      var cur = sel && sel.id, pool = list.filter(function (q) { return q.id !== cur; });
+      if (!pool.length) pool = list;
+      p = pool[Math.floor(Math.random() * pool.length)];
+    }
     showTab(kindOf(p), false);
     var r = curRow(), c = r && r.querySelector('.card[data-id="' + p.id + '"]');
     if (r && c) {
       var x = Math.max(0, c.offsetLeft - (r.clientWidth - c.offsetWidth) / 2);
       try { r.scrollTo({ left: x, behavior: 'smooth' }); } catch (e) { r.scrollLeft = x; }
     }
-    choosePreset(p);
+    if (n <= 1) choosePreset(p);
+  }
+  // 連戦の かいすう（1・3・5・10）。せっていに 保存して つぎも おなじ
+  function roundsN() { return SERIES_NS.indexOf(settings.rounds) >= 0 ? settings.rounds : 1; }
+  // 連戦の 順番：kind の 見本から n こ（MapGen.pickSeries。足りなければ 重ねてよい）。first が あれば それを 1かいめにする
+  function seriesIds(kind, n, first) {
+    var ids = call('MapGen', 'pickSeries', kind, first ? n + 1 : n);
+    if (!ids || !ids.length) { // MapGen.pickSeries が 無いときの 控え（同じ きまり）
+      var pool = allPresets().filter(function (q) { return kind === 'all' || kindOf(q) === kind; }).map(function (q) { return q.id; });
+      ids = [];
+      while (pool.length && ids.length < n + 1) {
+        var a = pool.slice(); for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; }
+        ids = ids.concat(a);
+      }
+    }
+    ids = ids.slice();
+    if (first) { var at = ids.indexOf(first); if (at >= 0) ids.splice(at, 1); ids.unshift(first); }
+    return ids.slice(0, n);
+  }
+  function setRounds(n) {
+    if (SERIES_NS.indexOf(n) < 0) return;
+    settings.rounds = n; saveSettings();
+    if (n <= 1) pendingIds = null;
+    else if (pendingIds && pendingIds.length !== n && sel) pendingIds = seriesIds(kindOf(presetById(sel.id)), n, sel.id);
+    renderRounds(); updatePickHead();
+  }
+  function renderRounds() {
+    var bs = els.preview.querySelectorAll('.rounds button');
+    for (var i = 0; i < bs.length; i++) { var on = +bs[i].getAttribute('data-n') === roundsN(); bs[i].classList.toggle('on', on); bs[i].setAttribute('aria-pressed', on ? 'true' : 'false'); }
+  }
+  // 見出し：3かい 以上の ときは「よじじゅくごから 5かい あそぶよ」（えらんだ カードの 種類。まだなら タブの 種類）
+  function updatePickHead() {
+    if (state !== 'setting' || sub !== 'pick') return;
+    var n = roundsN(), t = pickHead || HEADS.pick;
+    if (n > 1) {
+      var k = (sel && sel.id && sel.id !== 'file') ? kindOf(presetById(sel.id)) : mapTab;
+      t = (sel && sel.id === 'file') ? 'よみこんだ えで 1かい あそぶよ' : kindName(k) + 'から ' + n + 'かい あそぶよ';
+    }
+    els.sethead.textContent = t;
+    els.sethead.classList.toggle('series', n > 1);
   }
   function markCards() {
     var list = els.cards.querySelectorAll('.card');
     for (var i = 0; i < list.length; i++) list[i].classList.toggle('on', !!(sel && sel.id === list[i].getAttribute('data-id')));
   }
-  function crewHTML() {
-    var h = '<div class="crew"><figure>' + seekerPic(settings.palette) + '<figcaption>きみ</figcaption></figure>';
-    if (opp === 'cpu') h += '<figure>' + seekerPic(cpuPalette(settings.palette)) + '<figcaption>コンピューター</figcaption></figure>';
-    return h + '</div>';
+  // 右の 箱：いちばん上に「なんかい あそぶ？」（1・3・5・10かい）、その下に えらんだ ちず
+  function roundsHTML() {
+    return '<div class="rounds"><span class="rl">なんかい あそぶ？</span><div class="rg">' +
+      SERIES_NS.map(function (n) { return '<button type="button" tabindex="-1" data-n="' + n + '">' + n + 'かい</button>'; }).join('') + '</div></div>';
   }
   function renderPreview(msg) {
     var p = els.preview, h = '';
     if (loading) h = '<div class="spin"></div><div class="hint">つくっているよ…</div>';
     else if (msg) h = '<div class="hint">' + msg + '</div>';
-    else if (sel && sel.map) h = (sel.map.picture ? '<img class="mapimg" alt="">' : '') + '<div class="pt"></div><div class="py"></div><div class="pm"></div>';
+    else if (sel && sel.map) h = (sel.map.picture && sel.id === 'file' ? '<img class="mapimg" alt="">' : '') + // 見本は カードに 字が あるので 絵は よみこんだ ときだけ
+       '<div class="pt"></div><div class="py"></div><div class="pm"></div>';
     else h = '<div class="hint">すきな ちずを<br>えらんでね</div>';
-    p.innerHTML = h + crewHTML();
+    p.innerHTML = roundsHTML() + '<div class="pinfo">' + h + '</div>';
+    var rb = p.querySelectorAll('.rounds button');
+    for (var ri = 0; ri < rb.length; ri++) (function (b) { tap(b, function () { setRounds(+b.getAttribute('data-n')); }); })(rb[ri]);
+    renderRounds();
     if (!loading && sel && sel.map && !msg) {
       var img = p.querySelector('img.mapimg'); if (img) img.src = sel.map.picture;
       var pt = p.querySelector('.pt'), ttl = sel.map.title || '';
       if (ttl.replace(/\s/g, '').length > 6) { pt.innerHTML = ''; splitLines(ttl, 7).forEach(function (ln, i) { if (i) pt.appendChild(doc.createElement('br')); pt.appendChild(doc.createTextNode(ln)); }); pt.classList.add('long'); }
       else { pt.textContent = ttl; pt.classList.remove('long'); }
-      p.querySelector('.py').textContent = (sel.map.reading && sel.map.reading !== sel.map.title) ? sel.map.reading : '';
+      // よみは カードに あるので 見本では 出さない（いみを 3行まで 出せるように）。よみこんだ えだけ
+      p.querySelector('.py').textContent = (sel.id === 'file' && sel.map.reading && sel.map.reading !== sel.map.title) ? sel.map.reading : '';
       var mean = mapMeaning(sel), pm = p.querySelector('.pm'); if (mean) pm.textContent = mean; else pm.parentNode.removeChild(pm);
     }
   }
-  // えいごの ちずの 意味（ねこ など）。地図に無ければ 見本の一覧から
+  // ちずの 意味（第6期：どの 見本にも ある）。地図に無ければ 見本の一覧から
   function mapMeaning(sl) {
     if (!sl) return '';
     if (sl.map && sl.map.meaning) return sl.map.meaning;
-    var id = sl.id; if (!id || id === 'file') return '';
-    var p = allPresets().filter(function (q) { return q.id === id; })[0];
+    var id = sl.id || (sl.map && sl.map.presetId); if (!id || id === 'file') return '';
+    var p = presetById(id);
     return (p && p.meaning) || '';
   }
   function treasureCount() { return gameMode === 'count' ? 10 : 1; }
-  function choosePreset(p) {
+  // 見本から 地図を つくる。UI が 見本の id と 意味を 地図に そえる（上の帯・通信で つかう）
+  function buildPreset(id) {
+    var m = null;
+    try { m = call('MapGen', 'fromPreset', id, { treasureCount: treasureCount(), binary: true }); } catch (e) { m = null; }
+    if (m) { var p = presetById(id); m.presetId = id; if (!m.meaning && p && p.meaning) m.meaning = p.meaning; }
+    return m;
+  }
+  function choosePreset(p, ids) {
     if (loading) return;
-    loading = true; sel = null; markCards(); renderPreview(); renderNav();
+    loading = true; sel = null; pendingIds = ids || null; markCards(); renderPreview(); renderNav();
     setTimeout(function () {
-      var m = null;
-      try { m = call('MapGen', 'fromPreset', p.id, { treasureCount: treasureCount(), binary: true }); } catch (e) {}
+      var m = buildPreset(p.id);
       loading = false;
       if (m) sel = { id: p.id, map: m };
-      markCards(); renderPreview(m ? '' : 'うまく つくれなかったよ'); renderNav();
+      markCards(); renderPreview(m ? '' : 'うまく つくれなかったよ'); renderNav(); updatePickHead();
     }, 40);
   }
   function chooseFile(file) {
     if (loading) return;
-    loading = true; sel = null; markCards(); renderPreview(); renderNav();
+    loading = true; sel = null; pendingIds = null; markCards(); renderPreview(); renderNav();
     var pr = call('MapGen', 'fromFile', file, { treasureCount: treasureCount(), binary: !!settings.binary });
     function done(m) {
       loading = false;
       if (m) sel = { id: 'file', map: m };
-      markCards(); renderPreview(m ? '' : 'えを よみこめなかったよ<br>ほかの えを ためしてね'); renderNav();
+      markCards(); renderPreview(m ? '' : 'えを よみこめなかったよ<br>ほかの えを ためしてね'); renderNav(); updatePickHead();
     }
     if (pr && pr.then) pr.then(done, function () { done(null); }); else done(null);
   }
 
-  /* ===== U12. 出発 ===== */
+  /* ===== U12. 出発（連戦は ここで 順番を きめる。通信は ホストが {t:'series', ids, n} を 送る） ===== */
   function depart() {
     if (!sel || !sel.map) return;
-    if (opp === 'net') {
-      if (!netConnected) return;
-      var enc = call('MapGen', 'encode', sel.map);
-      var pals = [settings.palette, remotePal == null ? cpuPalette(settings.palette) : remotePal];
-      // スピードは ホストの設定を 地図と いっしょに送り、両方が 同じ速さで あそぶ（曲は それぞれの設定）
-      call('Net', 'send', { t: 'map', map: enc, mode: gameMode, pals: pals, search: settings.search, speed: settings.speed });
-      startGame(sel.map, 0, true, null, pals, settings.search, settings.speed);
-    } else if (opp === 'cpu') startGame(sel.map, 0, false, { level: settings.level }, [settings.palette, cpuPalette(settings.palette)], settings.search, settings.speed);
-    else startGame(sel.map, 0, false, null, [settings.palette, cpuPalette(settings.palette)], settings.search, settings.speed);
+    if (opp === 'net' && !netConnected) return;
+    var n = sel.id === 'file' ? 1 : roundsN(); // よみこんだ えは 1かい
+    series = null;
+    if (n > 1) {
+      var kind = kindOf(presetById(sel.id)) || mapTab;
+      var ids = (pendingIds && pendingIds[0] === sel.id && pendingIds.length === n) ? pendingIds.slice() : seriesIds(kind, n, sel.id);
+      series = { n: ids.length, ids: ids, i: 0, rounds: [], kind: kind };
+      if (opp === 'net') call('Net', 'send', { t: 'series', ids: ids, n: ids.length });
+    }
+    pendingIds = null;
+    launch(sel.map, 0);
   }
+  // 1かいぶんを はじめる（相手・色・さがしかた・スピードは せっていから。通信は 地図を 送る）
+  function launch(m, si) {
+    var pals = [settings.palette, cpuPalette(settings.palette)];
+    if (opp === 'net') {
+      if (!netConnected) return false;
+      var enc = call('MapGen', 'encode', m);
+      pals = [settings.palette, remotePal == null ? cpuPalette(settings.palette) : remotePal];
+      // スピードは ホストの設定を 地図と いっしょに送り、両方が 同じ速さで あそぶ（曲は それぞれの設定）。意味と 連戦の 回（si）も そえる
+      call('Net', 'send', { t: 'map', map: enc, mode: gameMode, pals: pals, search: settings.search, speed: settings.speed, meaning: m.meaning || mapMeaning({ map: m }) || '', si: si | 0 });
+      startGame(m, 0, true, null, pals, settings.search, settings.speed);
+    } else if (opp === 'cpu') startGame(m, 0, false, { level: settings.level }, pals, settings.search, settings.speed);
+    else startGame(m, 0, false, null, pals, settings.search, settings.speed);
+    return true;
+  }
+  // つぎへ（2/5）：つぎの 見本の 地図を つくって カウントダウンから
+  var nextBusy = false;
+  function nextRound() {
+    if (!series || nextBusy || series.i >= series.n - 1) return;
+    if (opp === 'net' && !netConnected) { series.n = series.rounds.length; showTotal(); return; } // ともだちが いなくなった
+    nextBusy = true;
+    setTimeout(function () {
+      nextBusy = false;
+      if (!series || state !== 'ending') return;
+      series.i++;
+      var m = buildPreset(series.ids[series.i]);
+      if (!m) { series.n = series.i; showTotal(); return; }
+      launch(m, series.i);
+    }, 30);
+  }
+  function showTotal() { if (series) go('total'); }
+  function endSeries() { series = null; pendingIds = null; queuedMap = null; clearTimeout(queueTimer); nextBusy = false; }
 
   /* ===== U13. 通信：へや（つくる・はいる） ===== */
   function rand4() { return ('0000' + Math.floor(Math.random() * 10000)).slice(-4); }
@@ -1059,15 +1208,15 @@
   function onNetData(d) {
     if (!d || typeof d !== 'object') return;
     if (d.t === 'hello') { if (typeof d.palette === 'number') remotePal = clamp(d.palette | 0, 0, 9); return; }
+    // 連戦：ホストが かいすうと 順番を きめて 送る（クライアントは ホストの「つぎへ」に あわせる）
+    if (d.t === 'series') {
+      if (netRole === 'join' && d.ids && d.ids.length > 1) series = { n: Math.min(d.ids.length, +d.n || d.ids.length), ids: d.ids.slice(), i: 0, rounds: [], kind: '' };
+      return;
+    }
     if (d.t === 'map') {
-      if (state === 'setting' && netRole === 'join') {
-        var m = call('MapGen', 'decode', d.map);
-        if (m) {
-          netTok++; setMode(d.mode === 'count' ? 'count' : 'race'); opp = 'net';
-          var pals = (d.pals && d.pals.length === 2) ? [clamp(d.pals[0] | 0, 0, 9), settings.palette] : [remotePal == null ? 0 : remotePal, settings.palette];
-          startGame(m, 1, true, null, pals, d.search === 'sonar' ? 'sonar' : 'light', SPEEDS.indexOf(d.speed) >= 0 ? d.speed : 'normal');
-        } else failNet('ちずが うけとれなかったよ');
-      }
+      if (netRole !== 'join') return;
+      if (state === 'setting' || (state === 'ending' && series)) takeMap(d);
+      else if (state === 'play' && series) { queuedMap = d; } // まだ 結果の 前：結果を すこし 見せてから
       return;
     }
     if (state !== 'play') return;
@@ -1086,8 +1235,20 @@
     else if (d.t === 'end') endCount(true);
     else if (d.t === 'pause') { remotePaused = !!d.on; applyPause(); } // ともだちが ホームのモーダルを開いた／閉じた
   }
+  // クライアント：ホストの 地図を うけとって はじめる（はじめての 地図・連戦の つぎの 地図）
+  function takeMap(d) {
+    var m = null;
+    try { m = call('MapGen', 'decode', d.map); } catch (e) { m = null; }
+    if (!m) { if (state === 'setting') failNet('ちずが うけとれなかったよ'); return; }
+    if (d.meaning && !m.meaning) m.meaning = String(d.meaning);
+    if (series && typeof d.si === 'number') series.i = clamp(d.si | 0, 0, series.n - 1);
+    netTok++; setMode(d.mode === 'count' ? 'count' : 'race'); opp = 'net';
+    var pals = (d.pals && d.pals.length === 2) ? [clamp(d.pals[0] | 0, 0, 9), settings.palette] : [remotePal == null ? 0 : remotePal, settings.palette];
+    startGame(m, 1, true, null, pals, d.search === 'sonar' ? 'sonar' : 'light', SPEEDS.indexOf(d.speed) >= 0 ? d.speed : 'normal');
+  }
   function onNetClose() {
     netConnected = false;
+    if (state === 'ending' && series) { queuedMap = null; series.n = Math.max(1, series.rounds.length); navKey = ''; renderNav(); } // つづきは できないので ごうけいへ
     if (state === 'play' && netOn) {
       netOn = false;
       remotePaused = false; sentPause = false; applyPause(); // ともだちが 止めたままでも ひとりで つづける
@@ -1119,17 +1280,19 @@
     call('World', 'load', m, { myIndex: idx, players: players, net: netOn, isHost: !netOn || idx === 0, cpu: cpu || null, mode: gameMode, search: search || 'light', speed: curSpeed });
     call('World', 'resetPitch');
     var tinfo = call('World', 'treasureInfo'); if (tinfo && tinfo.total) totalTreasure = tinfo.total;
-    els.ptTitle.textContent = m.title || '';
-    var mm = mapMeaning(sel && sel.map === m ? sel : { map: m, id: m.presetId || m.id });
-    els.ptYomi.textContent = ((m.reading && m.reading !== m.title) ? m.reading : '') + (mm ? '（' + mm + '）' : '');
-    els.ptTitle.classList.toggle('long', (m.title || '').length > 9);
-    els.ptYomi.classList.toggle('long', els.ptYomi.textContent.length > 12);
-    els.maptag.classList.toggle('none', !m.title);
+    // 上の帯：「ことば（よみ）：いみ」。意味の ない 地図（よみこんだ え）は 帯を 出さない
+    var mm = mapMeaning(sel && sel.map === m ? sel : { map: m, id: m.presetId });
+    els.bdT.textContent = m.title || '';
+    els.bdY.textContent = (m.reading && m.reading.replace(/\s/g, '') !== String(m.title || '').replace(/\s/g, '')) ? '（' + m.reading + '）' : '';
+    els.bdM.textContent = mm || '';
+    doc.body.classList.toggle('noband', !mm);
     if (els.sOpName) els.sOpName.textContent = opp === 'cpu' ? 'コンピューター' : 'あいて'; // 宣言・結果と おなじ よびかた
-    camMode = 1; updateCam();
+    camMode = chaseCam(); updateCam();
     doc.body.classList.add('camtop');
     go('play');
+    fitBand();
     call('World', 'setCamera', camMode);
+    updateSafeArea(true);
     call('World', 'start');
     call('World', 'freeze', true); // World は読み込み直後 止まっている。念のため
     running = true;
@@ -1163,29 +1326,65 @@
     }
     if (cdT >= 3 * CD_STEP + CD_GO) { counting = false; doc.body.classList.remove('counting'); if (phase === 'run') showTip(); } // 説明は GO! が消えてから（カウントダウンの場所に出す）
   }
-  // GO!：World を動かし、時間と BGM を始める
+  // GO!：World を動かし、時間を始める。曲は タイトルから ながれている せっていの曲（同じ名前なら Sfx が つづける）
   function beginRun() {
     phase = 'run';
     doc.body.classList.remove('frozen');
     call('World', 'go');
-    call('Sfx', 'bgm', trackOk(settings.bgm) ? settings.bgm : playTracks()[0].name); // 設定で えらんだ曲（通信でも それぞれの設定）
+    call('Sfx', 'bgm', curTrack()); // 設定で えらんだ曲（通信でも それぞれの設定）
   }
   function stopGame() {
     if (running) { running = false; call('World', 'stop'); }
   }
-  // カメラの ボタン：いまの視点の 絵と 名前（め／おいかけ／みわたし／そら）と、4つの うちの どれかを しめす 点。おすと つぎの視点へ
+  // 上の帯の 字：4.2cqmin から、2行に おさまらなければ 3.6cqmin まで 小さくする（それでも 長ければ 2行目の おわりを …）
+  function fitBand() {
+    var p = els.band && els.band.querySelector('.bd-in'); if (!p || !p.clientHeight) return;
+    var fs = 4.2;
+    p.style.fontSize = '';
+    // 行の数は 行の 高さで わる（-webkit-line-clamp で 切れる前の 高さ：scrollHeight）
+    var lines = function () { return p.scrollHeight / (parseFloat(getComputedStyle(p).lineHeight) || 1); };
+    while (fs > 3.6 && lines() > 2.05) { fs = Math.max(3.6, fs - 0.2); p.style.fontSize = fs.toFixed(1) + 'cqmin'; }
+  }
+  // そら視点で 地図が ボタンに かくれないよう、ボタンの ない 四角を World に 知らせる（第6期 3c）。
+  // 値は 3D の 絵（canvas）に 対する 割合 0〜1：left＝左の列（ソナー・すすむ）、right＝右の列（ホーム・タイム・視点・ドリルの ボタン）、
+  // top＝上の帯（と どっちが おおい？の かず）、bottom＝下の あき。プレイ開始・画面の 大きさが かわったとき・帯が かわったときに よぶ
+  function safeAreaNow() {
+    var cv = els.worldbox && (els.worldbox.querySelector('canvas') || els.worldbox);
+    if (!cv) return null;
+    var c = cv.getBoundingClientRect(); if (!c.width || !c.height) return null;
+    var pad = unitPx() * 1.5;
+    var R = function (el) { if (!el) return null; var cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') return null; var b = el.getBoundingClientRect(); return b.width && b.height ? b : null; };
+    var L = [R(els.sonar), R($('fwd'))].filter(Boolean), Rt = [R(els.home), R(els.timer), R(els.cam), R($('b-attack')), R($('b-jd'))].filter(Boolean);
+    var T = [R(els.band), R($('hud'))].filter(Boolean);
+    var left = 0, right = 0, top = 0, bottom = 0;
+    L.forEach(function (b) { left = Math.max(left, b.right - c.left + pad); });
+    Rt.forEach(function (b) { right = Math.max(right, c.right - b.left + pad); });
+    T.forEach(function (b) { top = Math.max(top, b.bottom - c.top + pad); });
+    bottom = pad; // 下の まん中には ボタンが ない（すすむ・ジャンプドリルは 左右の 列に ふくまれる）。すこしの あきだけ
+    var f = function (v, w) { return +clamp(v / w, 0, 0.45).toFixed(4); };
+    return { left: f(left, c.width), right: f(right, c.width), top: f(top, c.height), bottom: f(bottom, c.height) };
+  }
+  function updateSafeArea(force) {
+    if (state !== 'play' && !force) return;
+    var a = safeAreaNow(); if (!a) return;
+    var key = JSON.stringify(a);
+    if (!force && key === JSON.stringify(lastSafe)) return;
+    lastSafe = a;
+    if (hasFn('World', 'setSafeArea')) call('World', 'setSafeArea', a);
+  }
+  // カメラの ボタン：いまの視点の 絵と 名前（おいかけ／みわたし／そら）と、いくつめかを しめす 点。おすと つぎの視点へ
   function updateCam() {
-    var m = ((camMode | 0) % CAM_N + CAM_N) % CAM_N, nx = (m + 1) % CAM_N;
-    els.camIco.innerHTML = camIcon(m, pal(myPal));
-    els.camLabel.textContent = CAM_LABEL[m];
-    var dots = ''; for (var i = 0; i < CAM_N; i++) dots += '<b class="' + (i === m ? 'on' : '') + '"></b>';
+    var names = camNames(), n = names.length, m = ((camMode | 0) % n + n) % n, nx = (m + 1) % n;
+    els.camIco.innerHTML = camIcon(names[m], pal(myPal));
+    els.camLabel.textContent = names[m];
+    var dots = ''; for (var i = 0; i < n; i++) dots += '<b class="' + (i === m ? 'on' : '') + '"></b>';
     if (els.camDots) els.camDots.innerHTML = dots;
     els.cam.setAttribute('data-cam', m);
-    els.cam.setAttribute('aria-label', 'いまは ' + CAM_LABEL[m] + '。おすと ' + CAM_LABEL[nx] + 'に なる');
+    els.cam.setAttribute('aria-label', 'いまは ' + names[m] + '。おすと ' + names[nx] + 'に なる');
   }
   function cycleCam() {
-    var m = call('World', 'cycleCamera');
-    camMode = (typeof m === 'number' && m >= 0 && m < CAM_N) ? m : (camMode + 1) % CAM_N;
+    var n = camNames().length, m = call('World', 'cycleCamera');
+    camMode = (typeof m === 'number' && m >= 0 && m < n) ? m : (camMode + 1) % n;
     updateCam();
   }
   function showNotice(t, big) {
@@ -1531,6 +1730,11 @@
       teamHTML = figure(myPal, '', '', true);
       peds = ['きみ'];
     }
+    // 連戦：この回の けっかを おぼえる（ごうけいで「〜かい」に する）
+    if (series && !series.rounds[series.i]) {
+      var cs = kind === 'count' ? (r.scores || scores) : null;
+      series.rounds[series.i] = { title: m.title || '', res: res, a: cs ? num(cs[0]) : 0, b: cs ? num(cs[1]) : 0, time: raceTime !== null ? raceTime : elapsed };
+    }
     els.ending.setAttribute('data-res', res);
     els.ending.setAttribute('data-kind', kind);
     els.endFound.textContent = head;
@@ -1577,6 +1781,46 @@
       if (fs <= 5.2) break;
       els.endFound.style.fontSize = (fs - 0.4).toFixed(2) + 'cqmin';
     }
+  }
+
+  /* ===== U19b. 連戦の ごうけい（「あなた 3かい ／ コンピューター 2かい ／ おなじ 0かい」。ぜんぶ 同じ数なら「みんな なかよし！」） =====
+     「〜かい」は その人が 先に 見つけた（多かった）回の 数。勝ち負けの ことば（まけ・ひきわけ）は つかわない。ひとりは 見つけた 数と タイムの ごうけい */
+  function fillTotal() {
+    var sr = series || { n: 0, rounds: [] }, rs = sr.rounds.filter(Boolean), kind = gameMode;
+    var who = opp === 'cpu' ? 'コンピューター' : 'ともだち';
+    var me = rs.filter(function (x) { return x.res === 'me'; }).length, op = rs.filter(function (x) { return x.res === 'opp'; }).length, same = rs.filter(function (x) { return x.res === 'same'; }).length;
+    var el = $('total'), head, line, res = 'solo', team = '', peds = [];
+    if (kind === 'solo') {
+      var tsum = rs.reduce(function (s, x) { return s + (x.time || 0); }, 0);
+      head = rs.length + 'かい あそんだよ！';
+      line = 'ぜんぶで ' + rs.length + 'こ みつけたよ　タイムの ごうけい ' + fmtTime(tsum);
+      team = '<figure class="top">' + seekerPic(myPal) + '<div class="ped"></div></figure>'; peds = ['あなた ' + rs.length + 'かい'];
+    } else {
+      var allSame = kind === 'count' ? (me === op && op === same) : (me === op);
+      res = allSame ? 'same' : (me > op ? 'me' : (me < op ? 'opp' : 'same'));
+      head = allSame ? 'みんな なかよし！' : rs.length + 'かい あそんだよ！';
+      line = 'あなた ' + me + 'かい ／ ' + who + ' ' + op + 'かい' + (kind === 'count' ? ' ／ おなじ ' + same + 'かい' : '');
+      team = '<figure class="' + (res !== 'opp' ? 'top' : '') + '">' + seekerPic(myPal) + '<div class="ped"></div></figure>' +
+        '<figure class="' + (res !== 'me' ? 'top' : '') + '">' + seekerPic(oppPal) + '<div class="ped"></div></figure>';
+      peds = ['あなた ' + me + 'かい', who + ' ' + op + 'かい'];
+    }
+    el.setAttribute('data-res', res); el.setAttribute('data-kind', kind);
+    $('tot-head').textContent = head;
+    $('tot-line').textContent = line;
+    var tt = $('tot-team'); tt.innerHTML = team;
+    var pe = tt.querySelectorAll('.ped'); for (var i = 0; i < pe.length; i++) pe[i].textContent = peds[i] || '';
+    // 1かいごとの ふだ：ばんごう・ことば・だれが（ひとりは タイム）。左の 色は 先に 見つけた 人の シーカーの 色（おなじは 金色）
+    var box = $('tot-rounds'); box.innerHTML = '';
+    rs.forEach(function (x, k) {
+      var d = doc.createElement('div'), c = x.res === 'me' || x.res === 'solo' ? pal(myPal).body : (x.res === 'opp' ? pal(oppPal).body : '#ffd54f');
+      d.className = 'trd'; d.style.setProperty('--c', c);
+      var sub = kind === 'solo' ? 'タイム ' + fmtTime(x.time || 0) : (kind === 'count' ? x.a + 'こ と ' + x.b + 'こ' : (x.res === 'me' ? 'あなた' : who)); // はやい？：さきに 見つけた 人
+      d.innerHTML = '<span class="tr1"><b></b><em></em></span><small></small>';
+      d.querySelector('b').textContent = k + 1; d.querySelector('em').textContent = x.title || '—'; d.querySelector('small').textContent = sub;
+      box.appendChild(d);
+    });
+    call('Sfx', 'engine', 'idle', 0);
+    call('Sfx', 'jingle', res === 'same' ? 'peace' : (res === 'me' ? 'win' : 'practice'));
   }
 
   /* ===== U20. スワイプ（プレイ中の画面なぞり） =====
@@ -1701,7 +1945,8 @@
     sel = null; loading = false; gameMode = 'solo'; opp = ''; netRole = ''; code = ''; remotePal = null; map = null; // 選択状態
     modalOpen = false; isPaused = false; els.modal.classList.remove('on');
     remotePaused = false; sentPause = false; if (els.waitnote) els.waitnote.classList.remove('on');
-    doc.body.classList.remove('counting', 'announcing', 'frozen', 'endwait', 'camtop', 'paused');
+    doc.body.classList.remove('counting', 'announcing', 'frozen', 'endwait', 'camtop', 'paused', 'noband');
+    endSeries();                                                      // 連戦
     doc.body.setAttribute('data-mode', 'solo');
     hideNotice(); hideTip(); clearOno(); renderHud(); updateTimer(true);
     if (els.countN) { els.countN.textContent = ''; els.countN.className = ''; }
@@ -1710,7 +1955,7 @@
 
   /* ===== U22. キーボード（PC での確認用。Boot はキーでは進まない） ===== */
   var KEYS = { ArrowUp: 'fwd', w: 'fwd', W: 'fwd', ArrowLeft: 'left', a: 'left', A: 'left', ArrowRight: 'right', d: 'right', D: 'right',
-    ' ': 'jump', z: 'drillAttack', Z: 'drillAttack', x: 'jumpDrill', X: 'jumpDrill' };
+    ' ': 'jumpDrill', z: 'drillAttack', Z: 'drillAttack', x: 'jumpDrill', X: 'jumpDrill' };
   function onKeyDown(e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (state === 'boot') return;
@@ -1759,9 +2004,9 @@
   /* ===== U24. 初期化と window.App ===== */
   function init() {
     ['stage', 'nav', 'home', 'modal', 'setting', 'sethead', 'cards', 'preview', 'keypad', 'codein', 'codeshow', 'msgface', 'msgtext',
-      'cam', 'notice', 'confetti', 'swipe', 'tip', 'recchip', 'ending', 'timer', 'maptag', 'swatches', 'ann', 'waitnote', 'sonar', 'worldbox', 'gear'].forEach(function (id) { els[id] = $(id); });
+      'cam', 'notice', 'confetti', 'swipe', 'tip', 'band', 'ending', 'timer', 'swatches', 'ann', 'waitnote', 'sonar', 'worldbox', 'gear'].forEach(function (id) { els[id] = $(id); });
     els.endFound = $('end-found'); els.endRec = $('end-rec'); els.endTeam = $('end-team');
-    els.ptTitle = $('pt-title'); els.ptYomi = $('pt-yomi');
+    els.bdT = $('bd-t'); els.bdY = $('bd-y'); els.bdM = $('bd-m');
     els.camIco = $('cam-ico'); els.camLabel = $('cam-label'); els.camDots = $('cam-dots');
     els.endWho = $('end-who'); els.endTitle = $('end-title'); els.endYomi = $('end-yomi'); els.endPic = $('end-pic');
     els.sonarCv = $('sonar-cv'); els.tVal = $('t-val'); els.sMe = $('s-me'); els.sOp = $('s-op');
@@ -1773,21 +2018,24 @@
     doc.addEventListener('keydown', onKeyDown);
     doc.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', releaseAll);
-    window.addEventListener('resize', function () { if (state === 'setting' && sub === 'pick') rowEdges(); });
+    window.addEventListener('resize', function () {
+      if (state === 'setting' && sub === 'pick') rowEdges();
+      if (state === 'play') { fitBand(); updateSafeArea(); setTimeout(function () { updateSafeArea(); }, 250); } // 画面の 大きさ・向きが かわった（スマホを まわした など）
+    });
     if (window.matchMedia) {
       var mq = window.matchMedia('(orientation: portrait)');
       if (mq.addEventListener) mq.addEventListener('change', applyPause); else if (mq.addListener) mq.addListener(applyPause);
     }
 
     settings = loadSettings(); record = loadRecord();
-    buildLogos(); buildIsles(); buildHeroIsles();
+    buildLogos(); buildIsles(); buildTitleArt();
     buildKeypad();
     var icos = doc.querySelectorAll('[data-ico]');
     for (var ii = 0; ii < icos.length; ii++) icos[ii].innerHTML = SETICO[icos[ii].getAttribute('data-ico')] || '';
     renderArts();
     buildSwatches(); buildTrackSeg();
     renderCards(); renderPreview();
-    renderLevels(); renderSettings(); renderRecChip();
+    renderLevels(); renderSettings();
     updateCam();
 
     // Boot：ボタンの click だけで進む
@@ -1833,7 +2081,10 @@
     call('World', 'on', 'overGem', onOverGem);
     call('World', 'on', 'terrain', onTerrain);
     call('World', 'on', 'action', onAction);
-    call('World', 'on', 'cam', function (top) { doc.body.classList.toggle('camtop', !!top); });
+    call('World', 'on', 'cam', function (top, m) {
+      doc.body.classList.toggle('camtop', !!top);
+      if (typeof m === 'number' && m >= 0 && m < camNames().length && m !== camMode && state === 'play') { camMode = m; updateCam(); }
+    });
     call('World', 'on', 'state', onState);
     call('Net', 'on', 'open', onNetOpen);
     call('Net', 'on', 'data', onNetData);
@@ -1849,11 +2100,11 @@
 
   window.App = {
     version: VERSION,
-    go: function (name) { if (['boot', 'title', 'setting', 'play', 'ending', 'quit'].indexOf(name) >= 0) go(name); },
+    go: function (name) { if (['boot', 'title', 'setting', 'play', 'ending', 'total', 'quit'].indexOf(name) >= 0) go(name); },
     resetGame: function () { resetGame(); },
     get state() { return state; },
     // 確認用の手がかり（ゲームの進行には使わない）
-    _info: function () { return { mode: gameMode, opp: opp, level: curLevel, phase: phase, left: timeLeft, elapsed: elapsed, raceTime: raceTime, scores: scores.slice(), total: totalTreasure, ended: ended, paused: isPaused, remotePaused: remotePaused, cdT: cdT, ann: ann ? { idx: ann.idx, ti: ann.ti, t: ann.t } : null, owners: JSON.parse(JSON.stringify(owners)), myPal: myPal, oppPal: oppPal, netRole: netRole, netOn: netOn, settings: JSON.parse(JSON.stringify(settings)), camMode: camMode, speed: curSpeed, sw: sw ? { id: sw.id, axis: sw.axis } : null, glow: gemGlowK(window.performance ? performance.now() : 0) }; },
+    _info: function () { return { mode: gameMode, opp: opp, level: curLevel, phase: phase, left: timeLeft, elapsed: elapsed, raceTime: raceTime, scores: scores.slice(), total: totalTreasure, ended: ended, paused: isPaused, remotePaused: remotePaused, cdT: cdT, ann: ann ? { idx: ann.idx, ti: ann.ti, t: ann.t } : null, owners: JSON.parse(JSON.stringify(owners)), myPal: myPal, oppPal: oppPal, netRole: netRole, netOn: netOn, settings: JSON.parse(JSON.stringify(settings)), camMode: camMode, speed: curSpeed, series: series ? JSON.parse(JSON.stringify(series)) : null, safe: lastSafe, rounds: roundsN(), sw: sw ? { id: sw.id, axis: sw.axis } : null, glow: gemGlowK(window.performance ? performance.now() : 0) }; },
     _setTime: function (sec) { timeLeft = Math.max(0, +sec || 0); shownSec = -1; updateTimer(true); },
     _gemHit: function (idx, ti) { onGemHit(idx, ti); },
     _onomato: function (k) { onOnomato(k); },

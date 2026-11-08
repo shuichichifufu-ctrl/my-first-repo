@@ -309,6 +309,36 @@
       osc(o, 'sawtooth', f, t, end, sg);
       var sub = G.ctx.createGain(); sub.gain.value = 0.6; sub.connect(g);
       osc(o, 'sine', f, t, end, sub);
+    },
+    // ---- 第6期（わくわく・かっこいい・しっそう）用 ----
+    // リード：やわらかい矩形波＋のこぎり波。立ち上がりだけ少し明るく、すぐ落ち着く（高い倍音は 3.8kHz で切る）
+    lead: function (o, d, f, t, dur, v) {
+      var g = vca(d), end = sustain(g, t, 0.15 * v, 0.008, dur * 0.88, 0.07, 0.7, 0.35);
+      var fl = filt('lowpass', Math.min(f * 3.2, 3800), 0.8, g);
+      fl.frequency.setTargetAtTime(Math.min(f * 2.2, 2800), t + 0.02, 0.12);
+      osc(o, 'square', f, t, end, fl);
+      var sg = G.ctx.createGain(); sg.gain.value = 0.45; sg.connect(fl);
+      osc(o, 'sawtooth', f * 1.004, t, end, sg);
+    },
+    // シンセベース：のこぎり波＋矩形波をフィルターで「ブン」と閉じる＋正弦波の芯。
+    // 小さなスピーカー向けに、基音の 3〜8 倍（200〜700Hz あたり）の倍音を残す
+    sbass: function (o, d, f, t, dur, v) {
+      var g = vca(d), end = sustain(g, t, 0.36 * v, 0.005, Math.min(dur * 0.85, 0.6), 0.04, 0.6, 0.18);
+      var fl = filt('lowpass', Math.min(f * 10, 1800), 1.6, g);
+      fl.frequency.setTargetAtTime(Math.max(f * 4, 260), t + 0.005, 0.07);
+      osc(o, 'sawtooth', f, t, end, fl);
+      var sq = G.ctx.createGain(); sq.gain.value = 0.35; sq.connect(fl);
+      osc(o, 'square', f, t, end, sq);
+      var sub = G.ctx.createGain(); sub.gain.value = 0.55; sub.connect(g);
+      osc(o, 'sine', f, t, end, sub);
+    },
+    // スタブ：ダンス曲の短い和音（2本ののこぎり波を少しずらし、フィルターがすぐ閉じる）
+    stab: function (o, d, f, t, dur, v) {
+      var g = vca(d), end = strike(g, t, 0.12 * v, 0.004, 0.09);
+      var fl = filt('lowpass', Math.min(f * 5, 3600), 1.2, g);
+      fl.frequency.setTargetAtTime(Math.min(f * 2, 1600), t + 0.01, 0.06);
+      osc(o, 'sawtooth', f * 0.996, t, end, fl);
+      osc(o, 'sawtooth', f * 1.004, t, end, fl);
     }
   };
   // 打楽器（名前1文字）：k=キック, s=スネア(ブラシ), h=シェイカー, t=タム, r=リム（木のカチッ）
@@ -332,6 +362,27 @@
     r: function (o, d, t, v) {
       var g = vca(d); osc(o, 'sine', 1250, t, strike(g, t, 0.12 * v, 0.001, 0.018), g);
       var g2 = vca(d); osc(o, 'sine', 1880, t, strike(g2, t, 0.06 * v, 0.001, 0.012), g2);
+    },
+    // ---- 第6期用（K=四つ打ちのキック, c=クラップ, o=オープンハイハット, z=スネアの2連打＝連打のフィル） ----
+    K: function (o, d, t, v) {
+      var g = vca(d), end = strike(g, t, 0.6 * v, 0.002, 0.11), n = osc(o, 'sine', 165, t, end, g);
+      n.frequency.exponentialRampToValueAtTime(50, t + 0.11);
+      // 小さなスピーカーでも「ドッ」と分かるように、短い中音の当たりを足す
+      var g2 = vca(d); osc(o, 'triangle', 330, t, strike(g2, t, 0.12 * v, 0.001, 0.012), g2).frequency.exponentialRampToValueAtTime(120, t + 0.03);
+    },
+    c: function (o, d, t, v) {
+      // 手をたたく音：ごく短いノイズを3回（ずらして）＋少し長い残り
+      for (var i = 0; i < 4; i++) {
+        var g = vca(d), ti = t + i * 0.011, last = i === 3;
+        nsrc(o, ti, strike(g, ti, (last ? 0.17 : 0.13) * v, 0.001, last ? 0.045 : 0.004), filt('bandpass', 1300, 0.9, g));
+      }
+    },
+    o: function (o, d, t, v) {
+      var g = vca(d); nsrc(o, t, strike(g, t, 0.06 * v, 0.004, 0.05), filt('highpass', 6000, 0.6, g));
+    },
+    z: function (o, d, t, v, sd) {
+      DRUM.s(o, d, t, v * 0.8);
+      DRUM.s(o, d, t + (sd || 0.1) / 2, v);
     }
   };
 
@@ -342,11 +393,11 @@
   //   tempo: 1分間の拍の数。stepsPerBeat: 1拍をいくつに分けるか（2=8分音符が1マス）。beatsPerBar: 1小節の拍数（読みやすさのため）
   //   swing: 0〜0.3（裏のマスを少し遅らせて、はねる感じにする）。tone: 曲全体の明るさ（高い音を切る周波数。省略で切らない）
   //   vol: 曲全体の音量。parts: 楽器ごとの譜面
-  //     inst: 楽器名（box, marimba, pluck, bell, glock, harp, whistle, pad, horn, bass, drum）
+  //     inst: 楽器名（box, marimba, pluck, bell, glock, harp, whistle, pad, horn, bass, lead, sbass, stab, drum）
   //     vol: 楽器の音量、pan: 左右(-1〜1)
   //     notes: 1小節ずつの文字列の配列。1語が1マス
   //       'C5' 音（# と b も使える：'F#4' 'Bb3'）、'C4+E4+G4' 和音、'-' 前の音をのばす、'.' 休み、
-  //       'A5:0.6' のように :数字 で強さ。drum は k/s/h/t/r を '+' で重ねる（例 'k+h'）。
+  //       'A5:0.6' のように :数字 で強さ。drum は k/s/h/t/r/K/c/o/z を '+' で重ねる（例 'k+h'）。
   //     楽器ごとに小節数がちがってもよい（短い譜面はくり返す）。
   // 和音の名前の並びから、1小節ずつの譜面を作る（伴奏を書きやすくするため）
   function byChord(chords, map) { return chords.map(function (c) { return map[c]; }); }
@@ -371,6 +422,24 @@
     YUKAI_A, ['E5 . G5 . C6 . E6 .', 'F6 . C6 . F5 . . .']);
   // いやし：A(8) B(8)
   var IYASHI_CH = ['C', 'Am', 'F', 'G', 'C', 'Em', 'F', 'G',  'Am', 'Em', 'F', 'C', 'Dm', 'Em', 'F', 'G'];
+  // ---- 第6期の3曲（このために作ったオリジナルの旋律） ----
+  // わくわく：A(8) B(8) A'(8)。'DmG' は小節の前半 Dm・後半 G
+  var WAKU_CH = ['C', 'Em', 'F', 'G', 'C', 'Am', 'DmG', 'C',  'F', 'G', 'Em', 'Am', 'F', 'G', 'Dm', 'G',  'C', 'Em', 'F', 'G', 'C', 'Am', 'DmG', 'C'];
+  var WAKU_A = [
+    'C5 . E5 G5 - . A5 G5', 'B5 - - . G5 . E5 .', 'F5 . A5 C6 - . D6 C6', 'D6 - - . B5 . G5 .',
+    'C5 . E5 G5 - . A5 G5', 'C6 - - . E6 . C6 .'];
+  var WAKU_MEL = WAKU_A.concat([
+    'D6 . C6 . A5 . B5 .', 'C6 - - . G5 . . .',
+    'A5 . A5 . C6 . A5 .', 'B5 . B5 . D6 . B5 .', 'G5 . G5 . B5 . E6 .', 'C6 - - . A5 . . .',
+    'F5 . A5 . C6 . F6 .', 'E6 . D6 . C6 . B5 .', 'A5 . B5 . C6 . D6 .', 'E6 - - . D6 . B5 .'],
+    WAKU_A, ['F6 . E6 . D6 . B5 .', 'C6 - - . . . G5 .']);
+  // かっこいい：2小節ずつの和音 ×2（後半は きらきらの合いの手が入る）
+  var KAKKO_CH = ['C', 'C', 'F', 'F', 'Am', 'Am', 'G', 'G',  'C', 'C', 'F', 'F', 'Am', 'Am', 'G', 'G'];
+  var KAKKO_RIFF = [
+    'E5 . G5 E5 . C6 . G5', 'A5 . G5 . E5 . D5 .', 'F5 . A5 F5 . C6 . A5', 'C6 . A5 . G5 . F5 .',
+    'E5 . A5 E5 . C6 . A5', 'B5 . A5 . E5 . C5 .', 'D5 . G5 D5 . B5 . G5', 'D6 . B5 . A5 . G5 .'];
+  // しっそう：D の明るい長調。最後に Bb → C で駆け上がって頭に戻る
+  var SHIS_CH = ['D', 'D', 'G', 'A', 'Bm', 'G', 'Em', 'A',  'G', 'A', 'F#m', 'Bm', 'G', 'A', 'Bb', 'C'];
   var TRACKS = [
     { // タイトル：オルゴールとマリンバのやさしいワルツ（ヘ長調・3拍子）
       name: 'title', loop: true, tempo: 100, beatsPerBar: 3, stepsPerBeat: 2, vol: 1.4,
@@ -499,6 +568,73 @@
           G: 'G2 - - - - - - -', Em: 'E2 - - - - - - -', Dm: 'D2 - - - - - - -' }) }
       ] },
 
+    { // わくわく（第6期の既定）：明るく覚えやすいポップのテーマ（ハ長調・128）。リード＋きらきら、はずむ和音、シンセベース、軽いドラム
+      name: 'wakuwaku', loop: true, tempo: 128, beatsPerBar: 4, stepsPerBeat: 2, tone: 4500, vol: 1.1,
+      parts: [
+        { inst: 'lead', vol: 0.62, pan: 0.05, notes: WAKU_MEL },
+        { inst: 'glock', vol: 0.1, pan: 0.3, notes: WAKU_MEL },
+        { inst: 'pluck', vol: 0.22, pan: -0.28, notes: byChord(WAKU_CH, {
+          C: '. . E4+G4+C5 . . E4+G4+C5 . E4+G4+C5', Em: '. . E4+G4+B4 . . E4+G4+B4 . E4+G4+B4',
+          F: '. . F4+A4+C5 . . F4+A4+C5 . F4+A4+C5', G: '. . D4+G4+B4 . . D4+G4+B4 . D4+G4+B4',
+          Am: '. . E4+A4+C5 . . E4+A4+C5 . E4+A4+C5', Dm: '. . D4+F4+A4 . . D4+F4+A4 . D4+F4+A4',
+          DmG: '. . D4+F4+A4 . . D4+G4+B4 . D4+G4+B4' }) },
+        { inst: 'sbass', vol: 0.42, notes: byChord(WAKU_CH, {
+          C: 'C2 . . C3 . . C2 G2', Em: 'E2 . . E3 . . E2 B2', F: 'F2 . . F3 . . F2 C3', G: 'G2 . . G3 . . G2 D3',
+          Am: 'A2 . . A3 . . A2 E3', Dm: 'D2 . . D3 . . D2 A2', DmG: 'D2 . . D3 G2 . G3 G2' }) },
+        { inst: 'drum', vol: 0.42, notes: [
+          'k h:0.4 s:0.6 h:0.4 k k:0.6 s:0.6 h:0.4', 'k h:0.4 s:0.6 h:0.4 k k:0.6 s:0.6 h:0.4',
+          'k h:0.4 s:0.6 h:0.4 k k:0.6 s:0.6 h:0.4', 'k h:0.4 s:0.6 h:0.4 k k:0.6 s:0.6 h:0.4',
+          'k h:0.4 s:0.6 h:0.4 k k:0.6 s:0.6 h:0.4', 'k h:0.4 s:0.6 h:0.4 k k:0.6 s:0.6 h:0.4',
+          'k h:0.4 s:0.6 h:0.4 k k:0.6 s:0.6 h:0.4', 'k h:0.4 s:0.6 h:0.4 k s:0.4 s:0.55 s:0.7'] }
+      ] },
+    { // かっこいい：ダンスミュージック風（ハ長調・126）。四つ打ちのキック、裏拍のハイハット、オクターブで跳ねるベース、短いシンセのフレーズ
+      name: 'kakkoii', loop: true, tempo: 126, beatsPerBar: 4, stepsPerBeat: 2, tone: 4800, vol: 0.84,
+      parts: [
+        { inst: 'pluck', vol: 0.5, pan: 0.12, notes: KAKKO_RIFF },
+        { inst: 'lead', vol: 0.22, pan: -0.12, notes: KAKKO_RIFF },
+        { inst: 'glock', vol: 0.14, pan: 0.35, notes: [
+          '. . . . . . . .', '. . . . . . . .', '. . . . . . . .', '. . . . . . . .',
+          '. . . . . . . .', '. . . . . . . .', '. . . . . . . .', '. . . . . . . .',
+          'G6 . . . E6 . . .', '. . C6 . . . . .', 'A6 . . . F6 . . .', '. . C6 . . . . .',
+          'E6 . . . C6 . . .', '. . A5 . . . . .', 'D6 . . . G6 . . .', '. . B5 . D6 . . .'] },
+        { inst: 'stab', vol: 0.5, pan: -0.3, notes: byChord(KAKKO_CH, {
+          C: '. . . E4+G4+C5 . . E4+G4+C5 .', F: '. . . F4+A4+C5 . . F4+A4+C5 .',
+          Am: '. . . E4+A4+C5 . . E4+A4+C5 .', G: '. . . D4+G4+B4 . . D4+G4+B4 .' }) },
+        { inst: 'sbass', vol: 0.4, notes: byChord(KAKKO_CH, {
+          C: 'C2 C3 C2 C3 C2 C3 C2 C3', F: 'F2 F3 F2 F3 F2 F3 F2 F3', Am: 'A2 A3 A2 A3 A2 A3 A2 A3', G: 'G2 G3 G2 G3 G2 G3 G2 G3' }) },
+        { inst: 'drum', vol: 0.42, notes: [
+          'K o K+c o K o K+c o', 'K o K+c o K o K+c o', 'K o K+c o K o K+c o', 'K o K+c o K o K+c o',
+          'K o K+c o K o K+c o', 'K o K+c o K o K+c o', 'K o K+c o K o K+c o', 'K o K+c o K c:0.5 K+c c:0.7'] }
+      ] },
+    { // しっそう：レースゲームのような疾走感（ニ長調・160）。8分で刻むベース、スネアの連打のフィル、上へ向かう旋律
+      name: 'shissou', loop: true, tempo: 160, beatsPerBar: 4, stepsPerBeat: 2, tone: 4500, vol: 0.86,
+      parts: [
+        { inst: 'lead', vol: 0.6, pan: 0.05, notes: [
+          'D5 - F#5 - A5 - - .', 'B5 . A5 . F#5 . A5 .', 'G5 - B5 - D6 - - .', 'C#6 . B5 . A5 - - .',
+          'B5 - D6 - F#6 - - .', 'E6 . D6 . B5 . D6 .', 'E6 - D6 - B5 - G5 -', 'A5 . B5 . C#6 . E6 .',
+          'D6 - - . B5 . G5 .', 'A5 - - . C#6 . E6 .', 'F#6 - - . C#6 . A5 .', 'D6 - - . B5 . F#5 .',
+          'G5 . B5 . D6 . G6 .', 'E6 - - . C#6 . E6 .', 'F6 - - . D6 . Bb5 .', 'E6 . F6 . G6 - - .'] },
+        { inst: 'pluck', vol: 0.2, pan: -0.3, notes: byChord(SHIS_CH, {
+          D: 'D4 A4 F#4 A4 D4 A4 F#4 A4', G: 'D4 B4 G4 B4 D4 B4 G4 B4', A: 'E4 C#5 A4 C#5 E4 C#5 A4 C#5',
+          Bm: 'D4 B4 F#4 B4 D4 B4 F#4 B4', Em: 'E4 B4 G4 B4 E4 B4 G4 B4', 'F#m': 'C#4 A4 F#4 A4 C#4 A4 F#4 A4',
+          Bb: 'D4 Bb4 F4 Bb4 D4 Bb4 F4 Bb4', C: 'E4 C5 G4 C5 E4 C5 G4 C5' }) },
+        { inst: 'pad', vol: 0.4, notes: byChord(SHIS_CH, {
+          D: 'D4+F#4+A4 - - - - - - -', G: 'D4+G4+B4 - - - - - - -', A: 'C#4+E4+A4 - - - - - - -', Bm: 'D4+F#4+B4 - - - - - - -',
+          Em: 'E4+G4+B4 - - - - - - -', 'F#m': 'C#4+F#4+A4 - - - - - - -', Bb: 'D4+F4+Bb4 - - - - - - -', C: 'E4+G4+C5 - - - - - - -' }) },
+        { inst: 'sbass', vol: 0.4, notes: byChord(SHIS_CH, {
+          D: 'D2 D2 D3 D2 D2 D2 D3 D2', G: 'G2 G2 G3 G2 G2 G2 G3 G2', A: 'A2 A2 A3 A2 A2 A2 A3 A2', Bm: 'B1 B1 B2 B1 B1 B1 B2 B1',
+          Em: 'E2 E2 E3 E2 E2 E2 E3 E2', 'F#m': 'F#2 F#2 F#3 F#2 F#2 F#2 F#3 F#2', Bb: 'Bb1 Bb1 Bb2 Bb1 Bb1 Bb1 Bb2 Bb1', C: 'C2 C2 C3 C2 C2 C2 C3 C2' }) },
+        { inst: 'drum', vol: 0.42, notes: [
+          'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4', 'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4',
+          'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4', 'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 z:0.55',
+          'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4', 'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4',
+          'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4', 'k h:0.4 s:0.65 h:0.4 k z:0.45 z:0.6 z:0.75',
+          'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4', 'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4',
+          'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4', 'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 z:0.55',
+          'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4', 'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4',
+          'k h:0.4 s:0.65 h:0.4 k k:0.7 s:0.65 h:0.4', 'k z:0.4 s:0.5 z:0.5 s:0.6 z:0.7 z:0.85 z:1'] }
+      ] },
+
     // ---- ジングル（1回だけ鳴る）----
     { // かち：明るく短いファンファーレ（ハ長調）
       name: 'win', loop: false, tempo: 150, beatsPerBar: 4, stepsPerBeat: 2, vol: 1,
@@ -544,7 +680,8 @@
     TRACKS.push(cp);
   })();
   // 設定画面で選べるプレイ中の曲（先頭が既定）
-  var PLAY_TRACKS = [{ name: 'genki', label: 'げんき' }, { name: 'yukai', label: 'ゆかい' }, { name: 'nonbiri', label: 'のんびり' }, { name: 'iyashi', label: 'いやし' }];
+  var PLAY_TRACKS = [{ name: 'wakuwaku', label: 'わくわく' }, { name: 'genki', label: 'げんき' }, { name: 'kakkoii', label: 'かっこいい' },
+    { name: 'shissou', label: 'しっそう' }, { name: 'yukai', label: 'ゆかい' }, { name: 'nonbiri', label: 'のんびり' }, { name: 'iyashi', label: 'いやし' }];
 
   /* ===== S08. 譜面を読んで予約する（BGM はタイマーで少し先まで予約、ジングルは一度に全部予約） ===== */
   var NOTE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
@@ -609,7 +746,7 @@
         if (!e) continue;
         var t = s.next + (s.step % 2 ? sw : 0), dur = e.len * s.sd;
         for (var j = 0; j < e.n.length; j++) {
-          if (p.drum) DRUM[e.n[j]](s.o, s.nodes[i], t, e.vel);
+          if (p.drum) DRUM[e.n[j]](s.o, s.nodes[i], t, e.vel, s.sd);
           else INST[p.inst](s.o, s.nodes[i], e.n[j], t, dur, e.vel);
         }
       }
