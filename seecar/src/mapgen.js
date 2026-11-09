@@ -1,4 +1,4 @@
-/* mapgen.js : 「見つけて！PixSee」v11.0（第6期）。画像 -> 地図データ（MapData）、宝石の位置と種類、既定地図。公開する名前は window.MapGen だけ。 */
+/* mapgen.js : 「見つけて！PixSee」v12.0（第7期）。画像 -> 地図データ（MapData）、宝石の位置と種類、既定地図。公開する名前は window.MapGen だけ。 */
 (function () {
   'use strict';
 
@@ -133,7 +133,7 @@
   /* ===== M04. スタート・宝の置き方（第4期：スタートを先に決め、宝は地図のブロックの中へ） ===== */
   var START_SEP = 12;              // スタート同士の最小の距離（マス）
   var MIN_BLOCK_H = 2;             // 宝を入れるブロックの最小の高さ
-  var JUMP_UP = 5;                 // ジャンプで上れる段数
+  var JUMP_UP = 10;                // ジャンプで上れる段数（第7期：5→10。高さ10の壁にも上れる。道のりの計算もこの前提）
   var D_START = 0.30, D_MIN = 0.15, D_STEP = 0.05; // 距離 D（短辺に対する比率）：30%から5%ずつ緩め、最小15%
   var GEM_SEP = 3;                 // 第6期：宝石どうしの最小の距離（マス）。置けなければ外す
   var DIG_COST = 3;                // 第6期：道のりの計算で、壁を1マス壊して進む重み（歩く1マス=1）
@@ -269,7 +269,12 @@
       }
       return bestDir;
     }
-    var starts = [{ x: s0 % w, z: (s0 - s0 % w) / w, dir: pickDir(s0) }, { x: s1 % w, z: (s1 - s1 % w) / w, dir: pickDir(s1) }];
+    // 第7期：固定の地図（周期表）は、スタートを決めて渡せる（opts.fixedStarts = [{x,z,dir},{x,z,dir}]）
+    var fs0 = opts && opts.fixedStarts;
+    if (fs0 && fs0.length === 2) { s0 = fs0[0].z * w + fs0[0].x; s1 = fs0[1].z * w + fs0[1].x; }
+    var starts = fs0 && fs0.length === 2
+      ? [{ x: fs0[0].x, z: fs0[0].z, dir: fs0[0].dir }, { x: fs0[1].x, z: fs0[1].z, dir: fs0[1].dir }]
+      : [{ x: s0 % w, z: (s0 - s0 % w) / w, dir: pickDir(s0) }, { x: s1 % w, z: (s1 - s1 % w) / w, dir: pickDir(s1) }];
 
     /* ===== M06. 宝（宝石）の置き方（第6期）：地図のすべてのブロックから一様にランダム ===== */
     // 第5期までは「歩いて行ける所に隣り合うブロック」＝文字のふち（輪郭）のマスだけが候補で、ふちに偏っていた。
@@ -421,7 +426,8 @@
       heights: toB64(map.heights), colors: toB64(map.colors),
       treasures: (map.treasures || [map.treasure]).map(function (t) { return { x: t.x, z: t.z, gem: t.gem | 0 }; }),
       starts: map.starts.map(function (s) { return { x: s.x, z: s.z, dir: s.dir }; }),
-      title: map.title, reading: map.reading, picture: map.picture
+      title: map.title, reading: map.reading, picture: map.picture,
+      theme: map.theme || ''   // 第7期：'cyber'（周期表）。ふつうの地図は ''
     };
   }
   function decode(o) {
@@ -432,52 +438,122 @@
       title: o.title, reading: o.reading, picture: o.picture
     };
     m.treasure = m.treasures[0];
+    if (o.theme) m.theme = String(o.theme);
     if (m.heights.length !== m.w * m.h || m.colors.length !== m.w * m.h * 3) throw new Error('map size mismatch');
     return m;
   }
 
-  /* ===== M09. 見本の地図（字の見本は白黒だけ） ===== */
-  // kind: 'yoji'（四字熟語）・'kotowaza'（ことわざ）・'eigo'（英単語）・'rekishi'（れきし：歴史の人物）
-  // lines：地図に描く字の行（無ければ title から作る。四字熟語は 2字x2行）。ことわざは長いので短い形・2〜3行にする。
-  // meaning：言葉の意味（第6期。プレイ中に上の帯に出す）。子どもに分かる短い文、全角30字くらいまで。
-  // どれも mapgen6_test で「宝石10個が置ける・スタートから届く・部屋に入れる」を確かめたもの。
+  /* ===== M09. 見本の地図（字の見本は白黒だけ。周期表は色つきの固定地図） ===== */
+  // kind: 'yoji'（四字熟語 50）・'kotowaza'（ことわざ 50）・'eigo'（英単語 12）・'rekishi'（れきし：歴史の人物 50）・'genso'（周期表 1）
+  // 第7期：配列の順＝表示の順。yoji・kotowaza は reading の五十音順、rekishi は year（その人の代表的な年）の順。
+  // lines：地図に描く字の行（無ければ title から作る。四字熟語は 2字x2行）。画数が多くて地図の解像度でつぶれる字は、
+  //   ひらがな（読み）や画数の少ない字にする。ことわざは 2〜3行、1行6字まで。
+  // meaning：言葉の意味（プレイ中の上の欄・ロード画面・結果画面に出す）。子どもに分かる短い文、全角40字くらいまで。
+  // どれも mapgen7_test で「宝石10個が置ける・スタートから届く・部屋がつぶれない」を確かめたもの。
   var PRESETS = [
-    // 四字熟語：字の中に閉じた部分（口・日・田・目など）があり、小さい字でもつぶれにくいもの（「鳥」はつぶれるので使わない）
-    { id: 'jiyu', kind: 'yoji', title: '自由自在', reading: 'じゆうじざい', meaning: 'じぶんの おもうとおりに なんでも できる' },
-    { id: 'shiho', kind: 'yoji', title: '四方八方', reading: 'しほうはっぽう', meaning: 'あちらこちら すべての ほうこう' },
-    { id: 'hinkou', kind: 'yoji', title: '品行方正', reading: 'ひんこうほうせい', meaning: 'おこないが ただしくて きちんと している' },
-    { id: 'mikka', kind: 'yoji', title: '三日坊主', reading: 'みっかぼうず', meaning: 'あきやすくて ながく つづかない こと' },
+    // ----- 四字熟語（五十音順） -----
+    { id: 'igudouon', kind: 'yoji', title: '異口同音', reading: 'いくどうおん', meaning: 'みんなが 口を そろえて おなじ ことを いう' },
+    { id: 'ichigo', kind: 'yoji', title: '一期一会', reading: 'いちごいちえ', meaning: 'いちどきりの であいを たいせつに する' },
     { id: 'ichinichi', kind: 'yoji', title: '一日千秋', reading: 'いちじつせんしゅう', meaning: 'まちどおしくて 1日が とても ながく かんじる' },
+    { id: 'ichizen', kind: 'yoji', title: '一日一善', reading: 'いちにちいちぜん', lines: ['一日', '一ぜん'], meaning: '1日に 1つ よい ことを しよう' },
+    { id: 'ichibu', kind: 'yoji', title: '一部始終', reading: 'いちぶしじゅう', lines: ['一部', 'しじゅう'], meaning: 'はじめから おわりまで ぜんぶ' },
+    { id: 'issho', kind: 'yoji', title: '一生懸命', reading: 'いっしょうけんめい', lines: ['一生', 'けん命'], meaning: 'ちからいっぱい がんばる こと' },
+    { id: 'isshin', kind: 'yoji', title: '一心同体', reading: 'いっしんどうたい', meaning: 'みんなの こころが ひとつに なる こと' },
+    { id: 'ishinfu', kind: 'yoji', title: '一心不乱', reading: 'いっしんふらん', meaning: 'ひとつの ことに むちゅうに なる こと' },
+    { id: 'isseki', kind: 'yoji', title: '一石二鳥', reading: 'いっせきにちょう', lines: ['一石', '二ちょう'], meaning: '1つの ことで 2つの いい ことが ある' },
+    { id: 'icchouisseki', kind: 'yoji', title: '一朝一夕', reading: 'いっちょういっせき', meaning: 'とても みじかい あいだ。「一朝一夕には できない」と つかう' },
+    { id: 'icchou', kind: 'yoji', title: '一長一短', reading: 'いっちょういったん', meaning: 'よい ところも あれば よくない ところも ある' },
+    { id: 'uou', kind: 'yoji', title: '右往左往', reading: 'うおうさおう', meaning: 'あわてて あっちへ こっちへ うろうろ する' },
+    { id: 'onko', kind: 'yoji', title: '温故知新', reading: 'おんこちしん', meaning: 'むかしの ことを まなんで あたらしい ことを しる' },
+    { id: 'kiki', kind: 'yoji', title: '危機一髪', reading: 'ききいっぱつ', lines: ['きき', '一ぱつ'], meaning: 'あと すこしで あぶない ところ だった' },
+    { id: 'kishou', kind: 'yoji', title: '起承転結', reading: 'きしょうてんけつ', lines: ['きしょう', 'てんけつ'], meaning: 'おはなしの くみたて（はじめ・つづき・かわる・おわり）' },
+    { id: 'kido', kind: 'yoji', title: '喜怒哀楽', reading: 'きどあいらく', lines: ['きど', 'あいらく'], meaning: 'よろこび・いかり・かなしみ・たのしみ の きもち' },
+    { id: 'koumei', kind: 'yoji', title: '公明正大', reading: 'こうめいせいだい', meaning: 'かくしごとが なく ただしくて りっぱな こと' },
+    { id: 'kokon', kind: 'yoji', title: '古今東西', reading: 'ここんとうざい', meaning: 'むかしから 今まで、どこの 国でも' },
+    { id: 'gori', kind: 'yoji', title: '五里霧中', reading: 'ごりむちゅう', lines: ['五里', 'む中'], meaning: 'どうしたら いいか まったく わからない こと' },
+    { id: 'jiga', kind: 'yoji', title: '自画自賛', reading: 'じがじさん', lines: ['自が', '自さん'], meaning: 'じぶんの ことを じぶんで ほめる こと' },
+    { id: 'shikou', kind: 'yoji', title: '試行錯誤', reading: 'しこうさくご', lines: ['試行', 'さくご'], meaning: 'ためしたり しっぱい したりして やりかたを 見つける' },
+    { id: 'jigou', kind: 'yoji', title: '自業自得', reading: 'じごうじとく', lines: ['自ごう', '自とく'], meaning: 'じぶんの した ことの けっかが じぶんに かえる' },
+    { id: 'jucchu', kind: 'yoji', title: '十中八九', reading: 'じっちゅうはっく', meaning: 'ほとんど まちがいなく そうだ という こと' },
+    { id: 'shiho', kind: 'yoji', title: '四方八方', reading: 'しほうはっぽう', meaning: 'あちらこちら すべての ほうこう' },
+    { id: 'jiyu', kind: 'yoji', title: '自由自在', reading: 'じゆうじざい', meaning: 'じぶんの おもうとおりに なんでも できる' },
     { id: 'juunin', kind: 'yoji', title: '十人十色', reading: 'じゅうにんといろ', meaning: '人に よって すきなものや かんがえは ちがう' },
+    { id: 'shunka', kind: 'yoji', title: '春夏秋冬', reading: 'しゅんかしゅうとう', lines: ['しゅんか', '秋冬'], meaning: 'はる・なつ・あき・ふゆ の 4つの きせつ' },
+    { id: 'shiroku', kind: 'yoji', title: '四六時中', reading: 'しろくじちゅう', meaning: '1日じゅう いつでも ずっと' },
+    { id: 'shinki', kind: 'yoji', title: '心機一転', reading: 'しんきいってん', lines: ['心き', '一てん'], meaning: 'きもちを 入れかえて あたらしく がんばる' },
+    { id: 'shinshou', kind: 'yoji', title: '針小棒大', reading: 'しんしょうぼうだい', lines: ['針小', 'ぼう大'], meaning: '小さな ことを 大げさに いう こと' },
+    { id: 'sensa', kind: 'yoji', title: '千差万別', reading: 'せんさばんべつ', meaning: 'いろいろな ものが あって みんな ちがう' },
+    { id: 'zendai', kind: 'yoji', title: '前代未聞', reading: 'ぜんだいみもん', lines: ['前代', '未もん'], meaning: 'いままで きいた ことが ない めずらしい こと' },
+    { id: 'taiki', kind: 'yoji', title: '大器晩成', reading: 'たいきばんせい', meaning: '大きな 人は じっくり 時間を かけて そだつ' },
+    { id: 'daidou', kind: 'yoji', title: '大同小異', reading: 'だいどうしょうい', meaning: '小さな ちがいは あるが だいたい おなじ' },
+    { id: 'tantou', kind: 'yoji', title: '単刀直入', reading: 'たんとうちょくにゅう', meaning: 'まわりくどく せず すぐに 大事な ことを いう' },
+    { id: 'tekizai', kind: 'yoji', title: '適材適所', reading: 'てきざいてきしょ', lines: ['てき材', 'てき所'], meaning: 'その 人に あった やくわりを まかせる こと' },
+    { id: 'tenka', kind: 'yoji', title: '天下一品', reading: 'てんかいっぴん', meaning: 'ほかに ないほど すばらしい もの' },
+    { id: 'denkou', kind: 'yoji', title: '電光石火', reading: 'でんこうせっか', lines: ['でん光', '石火'], meaning: 'いなずまの ように とても すばやい こと' },
     { id: 'touzai', kind: 'yoji', title: '東西南北', reading: 'とうざいなんぼく', meaning: 'ひがし・にし・みなみ・きた の 4つの ほうがく' },
     { id: 'nisshin', kind: 'yoji', title: '日進月歩', reading: 'にっしんげっぽ', meaning: '日に日に どんどん すすんで よくなる' },
-    { id: 'onko', kind: 'yoji', title: '温故知新', reading: 'おんこちしん', meaning: 'むかしの ことを まなんで あたらしい ことを しる' },
-    { id: 'taiki', kind: 'yoji', title: '大器晩成', reading: 'たいきばんせい', meaning: '大きな 人は じっくり 時間を かけて そだつ' },
+    { id: 'baji', kind: 'yoji', title: '馬耳東風', reading: 'ばじとうふう', lines: ['馬耳', '東ふう'], meaning: '人の いう ことを 気に せず ききながす こと' },
+    { id: 'hanshin', kind: 'yoji', title: '半信半疑', reading: 'はんしんはんぎ', lines: ['半信', '半ぎ'], meaning: 'ほんとうか どうか まよって いる こと' },
     { id: 'hyappatsu', kind: 'yoji', title: '百発百中', reading: 'ひゃっぱつひゃくちゅう', meaning: 'ねらうと かならず あたる こと' },
-    { id: 'ichigo', kind: 'yoji', title: '一期一会', reading: 'いちごいちえ', meaning: 'いちどきりの であいを たいせつに する' },
-    { id: 'koumei', kind: 'yoji', title: '公明正大', reading: 'こうめいせいだい', meaning: 'かくしごとが なく ただしくて りっぱな こと' },
-    { id: 'isshin', kind: 'yoji', title: '一心同体', reading: 'いっしんどうたい', meaning: 'みんなの こころが ひとつに なる こと' },
-    { id: 'tenka', kind: 'yoji', title: '天下一品', reading: 'てんかいっぴん', meaning: 'ほかに ないほど すばらしい もの' },
-    { id: 'shiroku', kind: 'yoji', title: '四六時中', reading: 'しろくじちゅう', meaning: '1日じゅう いつでも ずっと' },
-    { id: 'ishinfu', kind: 'yoji', title: '一心不乱', reading: 'いっしんふらん', meaning: 'ひとつの ことに むちゅうに なる こと' },
+    { id: 'hinkou', kind: 'yoji', title: '品行方正', reading: 'ひんこうほうせい', meaning: 'おこないが ただしくて きちんと している' },
+    { id: 'mikka', kind: 'yoji', title: '三日坊主', reading: 'みっかぼうず', meaning: 'あきやすくて ながく つづかない こと' },
+    { id: 'muga', kind: 'yoji', title: '無我夢中', reading: 'むがむちゅう', lines: ['む我', 'む中'], meaning: 'ほかの ことを わすれるほど むちゅうに なる' },
     { id: 'meimei', kind: 'yoji', title: '明明白白', reading: 'めいめいはくはく', meaning: 'とても はっきり していて うたがいが ない' },
-    { id: 'jucchu', kind: 'yoji', title: '十中八九', reading: 'じっちゅうはっく', meaning: 'ほとんど まちがいなく そうだ という こと' },
-    // ことわざ：title は正しい形、lines は地図に描く形（ひらがなと 画数の少ない漢字。1行4〜5字まで）
-    { id: 'isogaba', kind: 'kotowaza', title: 'いそがば まわれ', reading: 'いそがばまわれ', lines: ['いそがば', 'まわれ'], meaning: 'いそぐ ときほど あんぜんな みちを えらぼう' },
-    { id: 'nanakorobi', kind: 'kotowaza', title: '七転び八起き', reading: 'ななころびやおき', lines: ['七ころび', '八おき'], meaning: 'なんど ころんでも また おきて がんばる' },
+    { id: 'yuumei', kind: 'yoji', title: '有名無実', reading: 'ゆうめいむじつ', lines: ['有名', 'む実'], meaning: '名前だけ りっぱで なかみが ない こと' },
+    { id: 'yudan', kind: 'yoji', title: '油断大敵', reading: 'ゆだんたいてき', lines: ['油だん', '大てき'], meaning: 'ゆだんすると しっぱいする。気を つけよう' },
+    { id: 'rinki', kind: 'yoji', title: '臨機応変', reading: 'りんきおうへん', lines: ['りんき', 'おう', 'へん'], meaning: 'その ときの ようすに あわせて うまく やる' },
+    // ----- ことわざ（五十音順）：title は正しい形、lines は地図に描く形（ひらがなと 画数の少ない漢字。1行6字まで） -----
+    { id: 'amadare', kind: 'kotowaza', title: '雨垂れ石を穿つ', reading: 'あまだれいしをうがつ', lines: ['あまだれ', '石を', 'うがつ'], meaning: '小さな ことでも つづければ 大きな ことが できる' },
+    { id: 'anzuru', kind: 'kotowaza', title: '案ずるより産むが易し', reading: 'あんずるよりうむがやすし', lines: ['あんずるより', 'うむが', 'やすし'], meaning: 'しんぱい するより やってみると かんたん' },
     { id: 'ishinoue', kind: 'kotowaza', title: '石の上にも三年', reading: 'いしのうえにもさんねん', lines: ['石の上にも', '三年'], meaning: 'がまんして つづければ いつか うまく いく' },
-    { id: 'hayaoki', kind: 'kotowaza', title: '早起きは三文の徳', reading: 'はやおきはさんもんのとく', lines: ['早おきは', '三文のとく'], meaning: 'はやおき すると いい ことが ある' },
-    { id: 'keizoku', kind: 'kotowaza', title: '継続は力なり', reading: 'けいぞくはちからなり', lines: ['けいぞくは', '力なり'], meaning: 'つづける ことが ちからに なる' },
-    { id: 'amefutte', kind: 'kotowaza', title: '雨降って地固まる', reading: 'あめふってじかたまる', lines: ['あめふって', 'じかたまる'], meaning: 'こまった ことの あとは かえって よく なる' },
-    { id: 'sukikoso', kind: 'kotowaza', title: '好きこそ物の上手なれ', reading: 'すきこそもののじょうずなれ', lines: ['すきこそ', 'ものの', '上手なれ'], meaning: 'すきな ことは どんどん じょうずに なる' },
-    { id: 'chirimo', kind: 'kotowaza', title: 'ちりも積もれば山となる', reading: 'ちりもつもればやまとなる', lines: ['ちりも', 'つもれば', '山となる'], meaning: '小さな ものも あつまれば 大きく なる' },
-    { id: 'tokiwa', kind: 'kotowaza', title: '時は金なり', reading: 'ときはかねなり', lines: ['時は', '金なり'], meaning: '時間は お金と おなじくらい たいせつ' },
-    { id: 'naseba', kind: 'kotowaza', title: 'なせば なる', reading: 'なせばなる', lines: ['なせば', 'なる'], meaning: 'やろうと すれば きっと できる' },
-    { id: 'narau', kind: 'kotowaza', title: '習うより慣れよ', reading: 'ならうよりなれよ', lines: ['ならうより', 'なれよ'], meaning: 'おそわるより じぶんで やって なれよう' },
-    { id: 'daiwa', kind: 'kotowaza', title: '大は小をかねる', reading: 'だいはしょうをかねる', lines: ['大は小を', 'かねる'], meaning: '大きい ものは 小さい ものの かわりにも なる' },
-    { id: 'zenwa', kind: 'kotowaza', title: '善は急げ', reading: 'ぜんはいそげ', lines: ['ぜんは', 'いそげ'], meaning: 'よいと おもった ことは すぐに やろう' },
+    { id: 'ishibashi', kind: 'kotowaza', title: '石橋をたたいて渡る', reading: 'いしばしをたたいてわたる', lines: ['石ばしを', 'たたいて', 'わたる'], meaning: 'よく たしかめてから ようじんして する' },
+    { id: 'isogaba', kind: 'kotowaza', title: 'いそがば まわれ', reading: 'いそがばまわれ', lines: ['いそがば', 'まわれ'], meaning: 'いそぐ ときほど あんぜんな みちを えらぼう' },
     { id: 'ichiwo', kind: 'kotowaza', title: '一を聞いて十を知る', reading: 'いちをきいてじゅうをしる', lines: ['一をきいて', '十をしる'], meaning: 'すこし きいただけで ぜんぶ わかる ほど かしこい' },
-    // 英単語：大文字。reading はカタカナ、meaning は ひらがな。閉じた部分のある字（A B D O P Q R）を含む短い単語
+    { id: 'inumo', kind: 'kotowaza', title: '犬も歩けば棒に当たる', reading: 'いぬもあるけばぼうにあたる', lines: ['犬も', 'あるけば', 'ぼうにあたる'], meaning: 'なにか すると おもいがけない ことに であう' },
+    { id: 'inonaka', kind: 'kotowaza', title: '井の中の蛙大海を知らず', reading: 'いのなかのかわずたいかいをしらず', lines: ['井の中の', 'かわず'], meaning: 'せまい ところに いて 広い せかいを しらない' },
+    { id: 'umanomimi', kind: 'kotowaza', title: '馬の耳に念仏', reading: 'うまのみみにねんぶつ', lines: ['うまの耳に', 'ねんぶつ'], meaning: 'いくら いっても ききめが ない こと' },
+    { id: 'ebi', kind: 'kotowaza', title: 'えびで鯛を釣る', reading: 'えびでたいをつる', lines: ['えびで', 'たいをつる'], meaning: '小さな ことで 大きな とくを する' },
+    { id: 'oni', kind: 'kotowaza', title: '鬼に金棒', reading: 'おににかなぼう', lines: ['おにに', 'かなぼう'], meaning: 'つよい ものが もっと つよく なる' },
+    { id: 'kaeru', kind: 'kotowaza', title: 'かえるの子はかえる', reading: 'かえるのこはかえる', lines: ['かえるの', '子は', 'かえる'], meaning: '子どもは おやに にて くる' },
+    { id: 'kappa', kind: 'kotowaza', title: '河童の川流れ', reading: 'かっぱのかわながれ', lines: ['かっぱの', '川ながれ'], meaning: 'とくいな ことでも ゆだんすると しっぱい する' },
+    { id: 'kahou', kind: 'kotowaza', title: '果報は寝て待て', reading: 'かほうはねてまて', lines: ['かほうは', 'ねてまて'], meaning: 'できる ことを したら あせらず まとう' },
+    { id: 'kawaii', kind: 'kotowaza', title: 'かわいい子には旅をさせよ', reading: 'かわいいこにはたびをさせよ', lines: ['かわいい子', 'には', 'たびをさせよ'], meaning: '大切な 子ほど くろうを させて そだてよう' },
+    { id: 'kuchi', kind: 'kotowaza', title: '口は災いの門', reading: 'くちはわざわいのかど', lines: ['口は', 'わざわいの', 'かど'], meaning: 'よけいな ことを いうと こまった ことに なる' },
+    { id: 'keizoku', kind: 'kotowaza', title: '継続は力なり', reading: 'けいぞくはちからなり', lines: ['けいぞくは', '力なり'], meaning: 'つづける ことが ちからに なる' },
+    { id: 'kouin', kind: 'kotowaza', title: '光陰矢のごとし', reading: 'こういんやのごとし', lines: ['こういん', '矢のごとし'], meaning: '月日が たつのは とても はやい' },
+    { id: 'koubou', kind: 'kotowaza', title: '弘法も筆の誤り', reading: 'こうぼうもふでのあやまり', lines: ['こうぼうも', 'ふでの', 'あやまり'], meaning: 'じょうずな 人でも まちがえる ことが ある' },
+    { id: 'korobanu', kind: 'kotowaza', title: '転ばぬ先の杖', reading: 'ころばぬさきのつえ', lines: ['ころばぬ', '先のつえ'], meaning: 'しっぱい しないように まえもって よういする' },
+    { id: 'saru', kind: 'kotowaza', title: '猿も木から落ちる', reading: 'さるもきからおちる', lines: ['さるも', '木から', 'おちる'], meaning: '名人でも ときには しっぱい する' },
+    { id: 'sannin', kind: 'kotowaza', title: '三人寄れば文殊の知恵', reading: 'さんにんよればもんじゅのちえ', lines: ['三人よれば', 'もんじゅの', 'ちえ'], meaning: '3人で かんがえれば よい ちえが うかぶ' },
+    { id: 'shiranu', kind: 'kotowaza', title: '知らぬが仏', reading: 'しらぬがほとけ', lines: ['しらぬが', 'ほとけ'], meaning: 'しらなければ 気に せず おだやかで いられる' },
+    { id: 'sukikoso', kind: 'kotowaza', title: '好きこそ物の上手なれ', reading: 'すきこそもののじょうずなれ', lines: ['すきこそ', 'ものの', '上手なれ'], meaning: 'すきな ことは どんどん じょうずに なる' },
+    { id: 'sumeba', kind: 'kotowaza', title: '住めば都', reading: 'すめばみやこ', lines: ['すめば', 'みやこ'], meaning: 'すんで なれれば どこでも よい ところに なる' },
+    { id: 'zenwa', kind: 'kotowaza', title: '善は急げ', reading: 'ぜんはいそげ', lines: ['ぜんは', 'いそげ'], meaning: 'よいと おもった ことは すぐに やろう' },
+    { id: 'senri', kind: 'kotowaza', title: '千里の道も一歩から', reading: 'せんりのみちもいっぽから', lines: ['千りの', 'みちも', '一ぽから'], meaning: '大きな ことも 小さな 一歩から はじまる' },
+    { id: 'sonae', kind: 'kotowaza', title: '備えあれば憂いなし', reading: 'そなえあればうれいなし', lines: ['そなえ', 'あれば', 'うれいなし'], meaning: 'じゅんびして おけば しんぱい いらない' },
+    { id: 'daiwa', kind: 'kotowaza', title: '大は小をかねる', reading: 'だいはしょうをかねる', lines: ['大は小を', 'かねる'], meaning: '大きい ものは 小さい ものの かわりにも なる' },
+    { id: 'tatsutori', kind: 'kotowaza', title: '立つ鳥跡を濁さず', reading: 'たつとりあとをにごさず', lines: ['立つとり', 'あとを', 'にごさず'], meaning: 'その ばしょを はなれる ときは きれいに しよう' },
+    { id: 'tana', kind: 'kotowaza', title: '棚からぼたもち', reading: 'たなからぼたもち', lines: ['たなから', 'ぼたもち'], meaning: 'おもいがけず いい ことが ある' },
+    { id: 'chirimo', kind: 'kotowaza', title: 'ちりも積もれば山となる', reading: 'ちりもつもればやまとなる', lines: ['ちりも', 'つもれば', '山となる'], meaning: '小さな ものも あつまれば 大きく なる' },
+    { id: 'tsuki', kind: 'kotowaza', title: '月とすっぽん', reading: 'つきとすっぽん', lines: ['月と', 'すっぽん'], meaning: 'にて いるようで まったく ちがう こと' },
+    { id: 'toudai', kind: 'kotowaza', title: '灯台下暗し', reading: 'とうだいもとくらし', lines: ['とうだい', 'もとくらし'], meaning: 'みぢかな ことほど 気が つかない' },
+    { id: 'tokiwa', kind: 'kotowaza', title: '時は金なり', reading: 'ときはかねなり', lines: ['時は', '金なり'], meaning: '時間は お金と おなじくらい たいせつ' },
+    { id: 'nasake', kind: 'kotowaza', title: '情けは人のためならず', reading: 'なさけはひとのためならず', lines: ['なさけは', '人の', 'ためならず'], meaning: '人に やさしく すると いつか じぶんに かえって くる' },
+    { id: 'naseba', kind: 'kotowaza', title: 'なせば なる', reading: 'なせばなる', lines: ['なせば', 'なる'], meaning: 'やろうと すれば きっと できる' },
+    { id: 'nanakorobi', kind: 'kotowaza', title: '七転び八起き', reading: 'ななころびやおき', lines: ['七ころび', '八おき'], meaning: 'なんど ころんでも また おきて がんばる' },
+    { id: 'narau', kind: 'kotowaza', title: '習うより慣れよ', reading: 'ならうよりなれよ', lines: ['ならうより', 'なれよ'], meaning: 'おそわるより じぶんで やって なれよう' },
+    { id: 'nikai', kind: 'kotowaza', title: '二階から目薬', reading: 'にかいからめぐすり', lines: ['二かいから', '目ぐすり'], meaning: 'おもうように いかず もどかしい こと' },
+    { id: 'neko', kind: 'kotowaza', title: '猫に小判', reading: 'ねこにこばん', lines: ['ねこに', '小ばん'], meaning: 'ねうちが わからない 人には やくに たたない' },
+    { id: 'nokori', kind: 'kotowaza', title: '残り物には福がある', reading: 'のこりものにはふくがある', lines: ['のこり', 'ものには', 'ふくがある'], meaning: 'さいごに のこった ものに いい ことが ある' },
+    { id: 'hana', kind: 'kotowaza', title: '花より団子', reading: 'はなよりだんご', lines: ['花より', 'だんご'], meaning: '見て たのしむより やくに たつ ものが よい' },
+    { id: 'hayaoki', kind: 'kotowaza', title: '早起きは三文の徳', reading: 'はやおきはさんもんのとく', lines: ['早おきは', '三文のとく'], meaning: 'はやおき すると いい ことが ある' },
+    { id: 'hyakubun', kind: 'kotowaza', title: '百聞は一見にしかず', reading: 'ひゃくぶんはいっけんにしかず', lines: ['百ぶんは', '一見に', 'しかず'], meaning: 'なんども きくより 1回 見る ほうが よく わかる' },
+    { id: 'hotoke', kind: 'kotowaza', title: '仏の顔も三度まで', reading: 'ほとけのかおもさんどまで', lines: ['ほとけの', 'かおも', '三どまで'], meaning: 'やさしい 人でも なんども されると おこる' },
+    { id: 'mitsugo', kind: 'kotowaza', title: '三つ子の魂百まで', reading: 'みつごのたましいひゃくまで', lines: ['三つ子の', 'たましい', '百まで'], meaning: '小さい ころの せいかくは 大人に なっても かわらない' },
+    { id: 'ryouyaku', kind: 'kotowaza', title: '良薬は口に苦し', reading: 'りょうやくはくちににがし', lines: ['りょうやくは', '口に', 'にがし'], meaning: 'ためになる ことばは きくのが つらい ことも ある' },
+    { id: 'ron', kind: 'kotowaza', title: '論より証拠', reading: 'ろんよりしょうこ', lines: ['ろんより', 'しょうこ'], meaning: 'いろいろ いうより しょうこを 見せる ほうが よい' },
+    { id: 'warau', kind: 'kotowaza', title: '笑う門には福来る', reading: 'わらうかどにはふくきたる', lines: ['わらう', 'かどには', 'ふくきたる'], meaning: 'いつも わらって いる 家には しあわせが くる' },
+    // ----- 英単語：大文字。reading はカタカナ、meaning は ひらがな。閉じた部分のある字（A B D O P Q R）を含む短い単語 -----
     { id: 'cat', kind: 'eigo', title: 'CAT', reading: 'キャット', meaning: 'ねこ' },
     { id: 'dog', kind: 'eigo', title: 'DOG', reading: 'ドッグ', meaning: 'いぬ' },
     { id: 'star', kind: 'eigo', title: 'STAR', reading: 'スター', meaning: 'ほし' },
@@ -490,23 +566,61 @@
     { id: 'happy', kind: 'eigo', title: 'HAPPY', reading: 'ハッピー', meaning: 'しあわせ' },
     { id: 'dream', kind: 'eigo', title: 'DREAM', reading: 'ドリーム', meaning: 'ゆめ' },
     { id: 'friend', kind: 'eigo', title: 'FRIEND', reading: 'フレンド', meaning: 'ともだち' },
-    // れきし（第6期）：文化・学問・発明・探検の人物。title は名前（日本の人は漢字、海外の人はカタカナ）、reading はひらがな／カタカナ。
+    // ----- れきし（年の順）：教科書によく出る人物。title は名前（日本の人は漢字、海外の人はカタカナ）、reading はひらがな／カタカナ。
+    // year：その人の代表的な年。meaning は「年＋したこと」（たたかいの言葉は使わず、したこと＝政治・文化・発明などで書く）。
     // 漢字の名前は地図ではつぶれるので、lines は ひらがな／カタカナの名前と 年（全角の数字。0・4・6・8・9 の輪が部屋になる）。
-    { id: 'himiko', kind: 'rekishi', title: '卑弥呼', reading: 'ひみこ', lines: ['ひみこ', '２３９'], meaning: '239年 中国に つかいを おくった くにの 女王' },
-    { id: 'shotoku', kind: 'rekishi', title: '聖徳太子', reading: 'しょうとくたいし', lines: ['しょうとく', 'たいし', '６０４'], meaning: '604年 十七条の憲法を つくった' },
-    { id: 'murasaki', kind: 'rekishi', title: '紫式部', reading: 'むらさきしきぶ', lines: ['むらさき', 'しきぶ'], meaning: '1000年ごろ 「げんじものがたり」を かいた' },
-    { id: 'seisho', kind: 'rekishi', title: '清少納言', reading: 'せいしょうなごん', lines: ['せいしょう', 'なごん'], meaning: '1000年ごろ 「まくらのそうし」を かいた' },
-    { id: 'basho', kind: 'rekishi', title: '松尾芭蕉', reading: 'まつおばしょう', lines: ['まつお', 'ばしょう', '１６８９'], meaning: '1689年 「おくのほそ道」の たびに でた' },
-    { id: 'tadataka', kind: 'rekishi', title: '伊能忠敬', reading: 'いのうただたか', lines: ['いのう', 'ただたか', '１８００'], meaning: '1800年 日本じゅうを あるいて 地図を つくりはじめた' },
-    { id: 'hokusai', kind: 'rekishi', title: '葛飾北斎', reading: 'かつしかほくさい', lines: ['かつしか', 'ほくさい'], meaning: '1831年ごろ 富士山の 絵を たくさん かいた' },
-    { id: 'noguchi', kind: 'rekishi', title: '野口英世', reading: 'のぐちひでよ', lines: ['のぐち', 'ひでよ', '１９１８'], meaning: '1918年 南アメリカで おうねつびょうを しらべた' },
-    { id: 'kenji', kind: 'rekishi', title: '宮沢賢治', reading: 'みやざわけんじ', lines: ['みやざわ', 'けんじ', '１９２４'], meaning: '1924年 はじめての どうわの 本を だした' },
-    { id: 'galileo', kind: 'rekishi', title: 'ガリレオ', reading: 'ガリレオ', lines: ['ガリレオ', '１６０９'], meaning: '1609年 ぼうえんきょうで 月や 星を しらべた' },
-    { id: 'newton', kind: 'rekishi', title: 'ニュートン', reading: 'ニュートン', lines: ['ニュートン', '１６８７'], meaning: '1687年 「いんりょく」の きまりを 本に まとめた' },
-    { id: 'edison', kind: 'rekishi', title: 'エジソン', reading: 'エジソン', lines: ['エジソン', '１８７９'], meaning: '1879年 ながく ひかる 電球を つくった' },
-    { id: 'wright', kind: 'rekishi', title: 'ライト兄弟', reading: 'ライトきょうだい', lines: ['ライト', 'きょうだい', '１９０３'], meaning: '1903年 はじめて ひこうきで 空を とんだ' },
-    { id: 'curie', kind: 'rekishi', title: 'キュリー', reading: 'キュリー', lines: ['キュリー', '１８９８'], meaning: '1898年 ラジウムを 見つけた' },
-    { id: 'armstrong', kind: 'rekishi', title: 'アームストロング', reading: 'アームストロング', lines: ['アーム', 'ストロング', '１９６９'], meaning: '1969年 はじめて 月の 上を あるいた' }
+    { id: 'himiko', kind: 'rekishi', year: 239, title: '卑弥呼', reading: 'ひみこ', lines: ['ひみこ', '２３９'], meaning: '239年 中国に つかいを おくった くにの 女王' },
+    { id: 'shotoku', kind: 'rekishi', year: 604, title: '聖徳太子', reading: 'しょうとくたいし', lines: ['しょうとく', 'たいし', '６０４'], meaning: '604年 十七条の憲法を つくった' },
+    { id: 'imoko', kind: 'rekishi', year: 607, title: '小野妹子', reading: 'おののいもこ', lines: ['おのの', 'いもこ', '６０７'], meaning: '607年 つかいとして 中国（隋）に わたった' },
+    { id: 'nakanooe', kind: 'rekishi', year: 645, title: '中大兄皇子', reading: 'なかのおおえのおうじ', lines: ['なかの', 'おおえの', 'おうじ', '６４５'], meaning: '645年 大化の改新で 新しい 政治を はじめた' },
+    { id: 'shomu', kind: 'rekishi', year: 743, title: '聖武天皇', reading: 'しょうむてんのう', lines: ['しょうむ', 'てんのう', '７４３'], meaning: '743年 奈良の 大仏を つくる ことを きめた' },
+    { id: 'ganjin', kind: 'rekishi', year: 753, title: '鑑真', reading: 'がんじん', lines: ['がんじん', '７５３'], meaning: '753年 中国から 日本に きて 仏教を つたえた' },
+    { id: 'kanmu', kind: 'rekishi', year: 794, title: '桓武天皇', reading: 'かんむてんのう', lines: ['かんむ', 'てんのう', '７９４'], meaning: '794年 都を 平安京（京都）に うつした' },
+    { id: 'michizane', kind: 'rekishi', year: 894, title: '菅原道真', reading: 'すがわらのみちざね', lines: ['すがわらの', 'みちざね', '８９４'], meaning: '894年 遣唐使を やめる ことを ていあんした' },
+    { id: 'seisho', kind: 'rekishi', year: 1000, title: '清少納言', reading: 'せいしょうなごん', lines: ['せいしょう', 'なごん', '１０００'], meaning: '1000年ごろ 「まくらのそうし」を かいた' },
+    { id: 'murasaki', kind: 'rekishi', year: 1008, title: '紫式部', reading: 'むらさきしきぶ', lines: ['むらさき', 'しきぶ', '１００８'], meaning: '1008年ごろ 「げんじものがたり」を かいた' },
+    { id: 'michinaga', kind: 'rekishi', year: 1016, title: '藤原道長', reading: 'ふじわらのみちなが', lines: ['ふじわらの', 'みちなが', '１０１６'], meaning: '1016年 摂政に なり 政治の 中心に なった' },
+    { id: 'kiyomori', kind: 'rekishi', year: 1167, title: '平清盛', reading: 'たいらのきよもり', lines: ['たいらの', 'きよもり', '１１６７'], meaning: '1167年 武士で はじめて 太政大臣に なった' },
+    { id: 'yoritomo', kind: 'rekishi', year: 1192, title: '源頼朝', reading: 'みなもとのよりとも', lines: ['みなもとの', 'よりとも', '１１９２'], meaning: '1192年 将軍に なり 鎌倉幕府を ひらいた' },
+    { id: 'takauji', kind: 'rekishi', year: 1338, title: '足利尊氏', reading: 'あしかがたかうじ', lines: ['あしかが', 'たかうじ', '１３３８'], meaning: '1338年 将軍に なり 室町幕府を ひらいた' },
+    { id: 'yoshimitsu', kind: 'rekishi', year: 1397, title: '足利義満', reading: 'あしかがよしみつ', lines: ['あしかが', 'よしみつ', '１３９７'], meaning: '1397年 京都に 金閣を たてはじめた' },
+    { id: 'yoshimasa', kind: 'rekishi', year: 1489, title: '足利義政', reading: 'あしかがよしまさ', lines: ['あしかが', 'よしまさ', '１４８９'], meaning: '1489年 京都に 銀閣を たてた' },
+    { id: 'columbus', kind: 'rekishi', year: 1492, title: 'コロンブス', reading: 'コロンブス', lines: ['コロンブス', '１４９２'], meaning: '1492年 大西洋を わたって アメリカの 島に ついた' },
+    { id: 'xavier', kind: 'rekishi', year: 1549, title: 'ザビエル', reading: 'ザビエル', lines: ['ザビエル', '１５４９'], meaning: '1549年 日本に キリスト教を つたえた' },
+    { id: 'nobunaga', kind: 'rekishi', year: 1577, title: '織田信長', reading: 'おだのぶなが', lines: ['おだ', 'のぶなが', '１５７７'], meaning: '1577年 楽市・楽座で 商売を さかんに した' },
+    { id: 'hideyoshi', kind: 'rekishi', year: 1590, title: '豊臣秀吉', reading: 'とよとみひでよし', lines: ['とよとみ', 'ひでよし', '１５９０'], meaning: '1590年 全国を 統一した' },
+    { id: 'ieyasu', kind: 'rekishi', year: 1603, title: '徳川家康', reading: 'とくがわいえやす', lines: ['とくがわ', 'いえやす', '１６０３'], meaning: '1603年 将軍に なり 江戸幕府を ひらいた' },
+    { id: 'galileo', kind: 'rekishi', year: 1609, title: 'ガリレオ', reading: 'ガリレオ', lines: ['ガリレオ', '１６０９'], meaning: '1609年 ぼうえんきょうで 月や 星を しらべた' },
+    { id: 'iemitsu', kind: 'rekishi', year: 1635, title: '徳川家光', reading: 'とくがわいえみつ', lines: ['とくがわ', 'いえみつ', '１６３５'], meaning: '1635年 参勤交代の きまりを つくった' },
+    { id: 'newton', kind: 'rekishi', year: 1687, title: 'ニュートン', reading: 'ニュートン', lines: ['ニュートン', '１６８７'], meaning: '1687年 「いんりょく」の きまりを 本に まとめた' },
+    { id: 'basho', kind: 'rekishi', year: 1689, title: '松尾芭蕉', reading: 'まつおばしょう', lines: ['まつお', 'ばしょう', '１６８９'], meaning: '1689年 「おくのほそ道」の たびに でた' },
+    { id: 'yoshimune', kind: 'rekishi', year: 1716, title: '徳川吉宗', reading: 'とくがわよしむね', lines: ['とくがわ', 'よしむね', '１７１６'], meaning: '1716年 将軍に なり 享保の改革を はじめた' },
+    { id: 'genpaku', kind: 'rekishi', year: 1774, title: '杉田玄白', reading: 'すぎたげんぱく', lines: ['すぎた', 'げんぱく', '１７７４'], meaning: '1774年 オランダの 医学の 本を 「解体新書」に した' },
+    { id: 'tadataka', kind: 'rekishi', year: 1800, title: '伊能忠敬', reading: 'いのうただたか', lines: ['いのう', 'ただたか', '１８００'], meaning: '1800年 日本じゅうを あるいて 地図を つくりはじめた' },
+    { id: 'hokusai', kind: 'rekishi', year: 1831, title: '葛飾北斎', reading: 'かつしかほくさい', lines: ['かつしか', 'ほくさい', '１８３１'], meaning: '1831年ごろ 富士山の 絵を たくさん かいた' },
+    { id: 'perry', kind: 'rekishi', year: 1853, title: 'ペリー', reading: 'ペリー', lines: ['ペリー', '１８５３'], meaning: '1853年 浦賀に 来て 日本に 開国を もとめた' },
+    { id: 'nightingale', kind: 'rekishi', year: 1860, title: 'ナイチンゲール', reading: 'ナイチンゲール', lines: ['ナイチン', 'ゲール', '１８６０'], meaning: '1860年 看護師を そだてる 学校を つくった' },
+    { id: 'lincoln', kind: 'rekishi', year: 1863, title: 'リンカーン', reading: 'リンカーン', lines: ['リンカーン', '１８６３'], meaning: '1863年 どれい解放宣言を 出した' },
+    { id: 'ryoma', kind: 'rekishi', year: 1866, title: '坂本龍馬', reading: 'さかもとりょうま', lines: ['さかもと', 'りょうま', '１８６６'], meaning: '1866年 薩摩藩と 長州藩が 手を むすぶ なかだちを した' },
+    { id: 'yukichi', kind: 'rekishi', year: 1872, title: '福沢諭吉', reading: 'ふくざわゆきち', lines: ['ふくざわ', 'ゆきち', '１８７２'], meaning: '1872年 「学問のすすめ」を かいた' },
+    { id: 'eiichi', kind: 'rekishi', year: 1873, title: '渋沢栄一', reading: 'しぶさわえいいち', lines: ['しぶさわ', 'えいいち', '１８７３'], meaning: '1873年 日本で はじめての 銀行を つくった' },
+    { id: 'edison', kind: 'rekishi', year: 1879, title: 'エジソン', reading: 'エジソン', lines: ['エジソン', '１８７９'], meaning: '1879年 ながく ひかる 電球を つくった' },
+    { id: 'hirobumi', kind: 'rekishi', year: 1885, title: '伊藤博文', reading: 'いとうひろぶみ', lines: ['いとう', 'ひろぶみ', '１８８５'], meaning: '1885年 はじめての 内閣総理大臣に なった' },
+    { id: 'kitasato', kind: 'rekishi', year: 1890, title: '北里柴三郎', reading: 'きたざとしばさぶろう', lines: ['きたざと', 'しばさぶろう', '１８９０'], meaning: '1890年 はしょうふうの ちりょうほうを 見つけた' },
+    { id: 'ichiyo', kind: 'rekishi', year: 1895, title: '樋口一葉', reading: 'ひぐちいちよう', lines: ['ひぐち', 'いちよう', '１８９５'], meaning: '1895年 小説「たけくらべ」を かいた' },
+    { id: 'curie', kind: 'rekishi', year: 1898, title: 'キュリー', reading: 'キュリー', lines: ['キュリー', '１８９８'], meaning: '1898年 ラジウムを 見つけた' },
+    { id: 'umeko', kind: 'rekishi', year: 1900, title: '津田梅子', reading: 'つだうめこ', lines: ['つだ', 'うめこ', '１９００'], meaning: '1900年 女子の ための 英語の 学校を つくった' },
+    { id: 'akiko', kind: 'rekishi', year: 1901, title: '与謝野晶子', reading: 'よさのあきこ', lines: ['よさの', 'あきこ', '１９０１'], meaning: '1901年 歌集「みだれ髪」を 出した' },
+    { id: 'wright', kind: 'rekishi', year: 1903, title: 'ライト兄弟', reading: 'ライトきょうだい', lines: ['ライト', 'きょうだい', '１９０３'], meaning: '1903年 はじめて ひこうきで 空を とんだ' },
+    { id: 'soseki', kind: 'rekishi', year: 1905, title: '夏目漱石', reading: 'なつめそうせき', lines: ['なつめ', 'そうせき', '１９０５'], meaning: '1905年 「吾輩は猫である」を かきはじめた' },
+    { id: 'einstein', kind: 'rekishi', year: 1905, title: 'アインシュタイン', reading: 'アインシュタイン', lines: ['アイン', 'シュタイン', '１９０５'], meaning: '1905年 「相対性理論」を 発表した' },
+    { id: 'noguchi', kind: 'rekishi', year: 1918, title: '野口英世', reading: 'のぐちひでよ', lines: ['のぐち', 'ひでよ', '１９１８'], meaning: '1918年 南アメリカで おうねつびょうを しらべた' },
+    { id: 'kenji', kind: 'rekishi', year: 1924, title: '宮沢賢治', reading: 'みやざわけんじ', lines: ['みやざわ', 'けんじ', '１９２４'], meaning: '1924年 はじめての どうわの 本を だした' },
+    { id: 'yukawa', kind: 'rekishi', year: 1949, title: '湯川秀樹', reading: 'ゆかわひでき', lines: ['ゆかわ', 'ひでき', '１９４９'], meaning: '1949年 日本人で はじめて ノーベル賞を うけた' },
+    { id: 'tezuka', kind: 'rekishi', year: 1952, title: '手塚治虫', reading: 'てづかおさむ', lines: ['てづか', 'おさむ', '１９５２'], meaning: '1952年 まんが「鉄腕アトム」を かきはじめた' },
+    { id: 'armstrong', kind: 'rekishi', year: 1969, title: 'アームストロング', reading: 'アームストロング', lines: ['アーム', 'ストロング', '１９６９'], meaning: '1969年 はじめて 月の 上を あるいた' },
+    // ----- げんそ（第7期）：元素の周期表（H〜Ca の 20個）。字ではなく、固定の地図（M09b）を作る -----
+    { id: 'genso-shuki', kind: 'genso', theme: 'cyber', title: '元素の周期表', reading: 'げんそのしゅうきひょう', meaning: 'すいへーりーべー ぼくのふね… 水素から カルシウムまでの 20の げんそ' }
   ];
   // 字の形はフォントで描く。この PC（Windows：游ゴシック など）と iPad（ヒラギノ）で形・太さが違うので、
   // 1) 一般的なフォントの並びを使い、2) 描いたあとに線の太さを測って、決まった太さ（地図の画素で STROKE_PX）にそろえる。
@@ -598,13 +712,113 @@
     for (var i = 0; i < PRESETS.length; i++) if (PRESETS[i].id === id) return PRESETS[i];
     return PRESETS[0];
   }
-  // 見本の元の絵（canvas）。確認用にも使う。
+  /* ===== M09b. 周期表の固定地図（第7期 'genso'） ===== */
+  // 18列 x 7行のます目。1ます = GS_PX x GS_PZ マス（まわりの 1マスは方眼の線＝床）。元素のあるます（H〜Ca の 20個）は
+  // 高さ GS_TILE_H のタイルで、その上に元素記号を 5x7 のドット文字で浮き彫り（高さ GS_SYM_H）にする。
+  // 周期表に元素がある所（4周期の3〜18列と 5〜7周期）は高さ1の「空きのます」（床と同じ高さ。うすい紺）。
+  // 周期表にもともと何もない所（1周期の2〜17列、2・3周期の3〜12列）と まわりは高さ0の低い溝（暗い紺）。
+  // 色はサイバー：暗い紺の地面、青緑のタイル、文字は 金属＝シアン・非金属＝緑・貴ガス＝白、方眼の線は暗いシアン。
+  var GS_COLS = 18, GS_ROWS = 7, GS_PX = 14, GS_PZ = 12, GS_MARGIN = 4, GS_TILE_H = 2, GS_SYM_H = 6;
+  // [記号, 周期(行), 族(列), 種類 m=金属 n=非金属 g=貴ガス]
+  var ELEMENTS = [
+    ['H', 1, 1, 'n'], ['He', 1, 18, 'g'],
+    ['Li', 2, 1, 'm'], ['Be', 2, 2, 'm'], ['B', 2, 13, 'n'], ['C', 2, 14, 'n'], ['N', 2, 15, 'n'], ['O', 2, 16, 'n'], ['F', 2, 17, 'n'], ['Ne', 2, 18, 'g'],
+    ['Na', 3, 1, 'm'], ['Mg', 3, 2, 'm'], ['Al', 3, 13, 'm'], ['Si', 3, 14, 'n'], ['P', 3, 15, 'n'], ['S', 3, 16, 'n'], ['Cl', 3, 17, 'n'], ['Ar', 3, 18, 'g'],
+    ['K', 4, 1, 'm'], ['Ca', 4, 2, 'm']
+  ];
+  // 5x7 のドット文字（上の行から。'#' が浮き彫り）
+  var GLYPH = {
+    H: ['#...#', '#...#', '#...#', '#####', '#...#', '#...#', '#...#'],
+    L: ['#....', '#....', '#....', '#....', '#....', '#....', '#####'],
+    B: ['####.', '#...#', '#...#', '####.', '#...#', '#...#', '####.'],
+    C: ['.####', '#....', '#....', '#....', '#....', '#....', '.####'],
+    N: ['#...#', '##..#', '##..#', '#.#.#', '#..##', '#..##', '#...#'],
+    O: ['.###.', '#...#', '#...#', '#...#', '#...#', '#...#', '.###.'],
+    F: ['#####', '#....', '#....', '####.', '#....', '#....', '#....'],
+    M: ['#...#', '##.##', '#.#.#', '#.#.#', '#...#', '#...#', '#...#'],
+    A: ['.###.', '#...#', '#...#', '#####', '#...#', '#...#', '#...#'],
+    S: ['.####', '#....', '#....', '.###.', '....#', '....#', '####.'],
+    P: ['####.', '#...#', '#...#', '####.', '#....', '#....', '#....'],
+    K: ['#...#', '#..#.', '#.#..', '##...', '#.#..', '#..#.', '#...#'],
+    e: ['.....', '.....', '.###.', '#...#', '#####', '#....', '.###.'],
+    i: ['..#..', '.....', '.##..', '..#..', '..#..', '..#..', '.###.'],
+    a: ['.....', '.....', '.###.', '....#', '.####', '#...#', '.####'],
+    g: ['.....', '.####', '#...#', '#...#', '.####', '....#', '.###.'],
+    l: ['.##..', '..#..', '..#..', '..#..', '..#..', '..#..', '.###.'],
+    r: ['.....', '.....', '#.##.', '##..#', '#....', '#....', '#....']
+  };
+  var GS_COL = {
+    ground: [8, 18, 42],      // 低い溝・まわり（暗い紺）
+    grid: [22, 74, 108],      // 方眼の線（暗いシアン）
+    slot: [16, 32, 66],       // 空きのます（少し明るい紺）
+    tile: [14, 74, 92],       // 元素のタイル（青緑）
+    rim: [24, 110, 132],      // タイルのふち（明るい青緑）
+    m: [64, 232, 255],        // 金属の記号：シアン
+    n: [96, 255, 156],        // 非金属の記号：緑
+    g: [236, 250, 255]        // 貴ガスの記号：白
+  };
+  // その周期表のますに、本物の周期表で元素があるか
+  function gsExists(row, col) {
+    if (row === 1) return col === 1 || col === 18;
+    if (row <= 3) return col <= 2 || col >= 13;
+    return true;
+  }
+  // 周期表の地図の高さと色（Uint8Array）
+  function gensoCells() {
+    var w = GS_MARGIN * 2 + GS_COLS * GS_PX + 1, h = GS_MARGIN * 2 + GS_ROWS * GS_PZ + 1, n = w * h;
+    var heights = new Uint8Array(n), colors = new Uint8Array(n * 3), i, x, z, r, c;
+    function put(px, pz, hh, col) { var k = pz * w + px; heights[k] = hh; colors[k * 3] = col[0]; colors[k * 3 + 1] = col[1]; colors[k * 3 + 2] = col[2]; }
+    for (z = 0; z < h; z++) for (x = 0; x < w; x++) {
+      // 方眼の線：周期表のますの区切りを、地図全体に（まわりの余白にも）のばす
+      var gx = ((x - GS_MARGIN) % GS_PX + GS_PX) % GS_PX === 0, gz = ((z - GS_MARGIN) % GS_PZ + GS_PZ) % GS_PZ === 0;
+      put(x, z, 0, (gx || gz) ? GS_COL.grid : GS_COL.ground);
+    }
+    var byPos = {}; ELEMENTS.forEach(function (e) { byPos[e[1] + ',' + e[2]] = e; });
+    for (r = 1; r <= GS_ROWS; r++) for (c = 1; c <= GS_COLS; c++) {
+      var x0 = GS_MARGIN + (c - 1) * GS_PX + 1, z0 = GS_MARGIN + (r - 1) * GS_PZ + 1, tw = GS_PX - 1, th = GS_PZ - 1, el = byPos[r + ',' + c];
+      if (!el) {
+        if (gsExists(r, c)) for (z = 0; z < th; z++) for (x = 0; x < tw; x++) put(x0 + x, z0 + z, 1, GS_COL.slot);
+        continue;
+      }
+      for (z = 0; z < th; z++) for (x = 0; x < tw; x++) put(x0 + x, z0 + z, GS_TILE_H, (x === 0 || z === 0 || x === tw - 1 || z === th - 1) ? GS_COL.rim : GS_COL.tile);
+      // 元素記号：5x7 の字を 1マスずつ。2字なら 1マスあける
+      var sym = el[0], gw = sym.length * 5 + (sym.length - 1), sx = x0 + Math.floor((tw - gw) / 2), sz = z0 + Math.floor((th - 7) / 2);
+      for (var k = 0; k < sym.length; k++) {
+        var gl = GLYPH[sym.charAt(k)];
+        for (z = 0; z < 7; z++) for (x = 0; x < 5; x++) if (gl[z].charAt(x) === '#') put(sx + k * 6 + x, sz + z, GS_SYM_H, GS_COL[el[3]]);
+      }
+    }
+    return { w: w, h: h, heights: heights, colors: colors };
+  }
+  // 周期表の絵（地図の色を 1マス = s px で描く。カードの小さな絵・みつけた！画面用）
+  function gensoCanvas(s) {
+    var g0 = gensoCells(), c = newCanvas(g0.w * s, g0.h * s), g = c.getContext('2d'), img = g.createImageData(g0.w, g0.h), d = img.data;
+    for (var i = 0; i < g0.w * g0.h; i++) { d[i * 4] = g0.colors[i * 3]; d[i * 4 + 1] = g0.colors[i * 3 + 1]; d[i * 4 + 2] = g0.colors[i * 3 + 2]; d[i * 4 + 3] = 255; }
+    var t = newCanvas(g0.w, g0.h); t.getContext('2d').putImageData(img, 0, 0);
+    g.imageSmoothingEnabled = false; g.drawImage(t, 0, 0, c.width, c.height);
+    return c;
+  }
+  function fromGenso(def, opts) {
+    var g0 = gensoCells(), o = {}; if (opts) for (var key in opts) o[key] = opts[key];
+    // スタート：まん中の列（10列）の左の方眼の線の上。上（1周期の H と He の間の空き）から南向き、下（6周期）から北向き。
+    // 2つのスタートのまん中の線が 3周期と4周期の境目なので、どちらからも同じくらいの道のりの元素タイルが多い（公平）。
+    var cx = GS_MARGIN + 9 * GS_PX, zTop = GS_MARGIN + Math.floor(GS_PZ / 2), zBot = GS_MARGIN + 5 * GS_PZ + Math.floor(GS_PZ / 2);
+    o.fixedStarts = [{ x: cx, z: zTop, dir: 2 }, { x: cx, z: zBot, dir: 0 }];
+    var map = analyzeCells(g0.heights, g0.colors, g0.w, g0.h, o);
+    map.title = def.title; map.reading = def.reading; map.theme = 'cyber';
+    map.picture = gensoCanvas(2).toDataURL('image/jpeg', 0.85);
+    return map;
+  }
+
+  // 見本の元の絵（canvas）。確認用にも使う。周期表は地図の色の絵。
   function presetCanvas(id) {
     var def = findPreset(id);
+    if (def.kind === 'genso') return gensoCanvas(2);
     return drawText(def);
   }
   function fromPreset(id, opts) {
     var def = findPreset(id);
+    if (def.kind === 'genso') return fromGenso(def, opts);
     // 見本は常に白黒（高さ0の白と高さ10の黒だけ）。字や線のふちの灰色の小さな段を作らない。
     var o = {}; if (opts) for (var key in opts) o[key] = opts[key];
     o.binary = true;
@@ -632,10 +846,18 @@
   var api = window.MapGen = {
     GEMS: GEMS,
     _rand: Math.random,   // テスト用：差し替えて種を固定できる
-    presets: PRESETS.map(function (p) { return { id: p.id, title: p.title, reading: p.reading, kind: p.kind, meaning: p.meaning }; }),
-    KINDS: ['yoji', 'kotowaza', 'eigo', 'rekishi'],
+    // 見本の一覧（配列の順＝表示の順）。{id,title,reading,kind,meaning} ＋ rekishi は year、genso は theme:'cyber'
+    presets: PRESETS.map(function (p) {
+      var o = { id: p.id, title: p.title, reading: p.reading, kind: p.kind, meaning: p.meaning };
+      if (p.year !== undefined) o.year = p.year;
+      if (p.theme) o.theme = p.theme;
+      return o;
+    }),
+    KINDS: ['yoji', 'kotowaza', 'eigo', 'rekishi', 'genso'],
     pickSeries: pickSeries,
-    _textInfo: function (id) { var info = {}; drawText(findPreset(id), info); return info; }, // テスト用：字の線の太さなど
+    _textInfo: function (id) { var info = {}, def = findPreset(id); if (def.kind === 'genso') return { stroke0: 0, extra: 0, stroke: 0, lines: ['周期表'] }; drawText(def, info); return info; }, // テスト用：字の線の太さなど
+    _elements: ELEMENTS.map(function (e) { return { sym: e[0], row: e[1], col: e[2], type: e[3] }; }), // テスト用：周期表の元素の位置
+    _genso: { cols: GS_COLS, rows: GS_ROWS, px: GS_PX, pz: GS_PZ, margin: GS_MARGIN, tileH: GS_TILE_H, symH: GS_SYM_H },
     fromPreset: fromPreset,
     presetCanvas: presetCanvas,
     fromFile: fromFile,
@@ -643,4 +865,5 @@
     encode: encode,
     decode: decode
   };
+  api.PRESETS = api.presets; // 第7期：仕様の名前（MapGen.PRESETS）でも同じ一覧を読める
 })();

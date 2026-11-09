@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>mapgen7 test</title></head>
+<body>
+<script src="../src/mapgen.js"></script>
+<script>
+function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+var D4=[[1,0],[-1,0],[0,1],[0,-1]];
+// 第7期：ジャンプで上れる段数 JU=10（WALL_H=10 の壁にも上れる）
+var JU=10;
+// 独立した到達判定（mapgen.js とは別に書いた）：登り JU 段まで・降り自由
+function reachSet(m){
+  var w=m.w,h=m.h,H=m.heights,seen=new Uint8Array(w*h),q=[];
+  m.starts.forEach(function(s){var i=s.z*w+s.x;seen[i]=1;q.push(i);});
+  while(q.length){var c=q.pop(),x=c%w,z=(c-x)/w;
+    D4.forEach(function(d){var nx=x+d[0],nz=z+d[1];if(nx<0||nz<0||nx>=w||nz>=h)return;var j=nz*w+nx;if(!seen[j]&&H[j]<=H[c]+JU){seen[j]=1;q.push(j);}});}
+  return seen;
+}
+// 道のり（mapgen.js とは別に、ふつうのダイクストラで書いた）。状態＝(マス, 壊して入ったか)。壊して入ったマスは高さ0として次を判定
+// （壁の上を歩いたことにしない）。登れる（高さ差 JU 以内）マスへは wWalk、登れないマスは壊して wDig。返り値は各マスの小さい方。
+function costMap(m,starts,wWalk,wDig){
+  var w=m.w,h=m.h,H=m.heights,n=w*h,cost=new Float64Array(n*2).fill(1e9),done=new Uint8Array(n*2),heap=[];
+  function push(it){heap.push(it);var k=heap.length-1;while(k>0){var p=(k-1)>>1;if(heap[p][0]<=heap[k][0])break;var t=heap[p];heap[p]=heap[k];heap[k]=t;k=p;}}
+  function pop(){var top=heap[0],last=heap.pop();if(heap.length){heap[0]=last;var k=0;for(;;){var l=2*k+1,r=l+1,m2=k;if(l<heap.length&&heap[l][0]<heap[m2][0])m2=l;if(r<heap.length&&heap[r][0]<heap[m2][0])m2=r;if(m2===k)break;var t=heap[m2];heap[m2]=heap[k];heap[k]=t;k=m2;}}return top;}
+  starts.forEach(function(s){var i=(s.z*w+s.x)*2;cost[i]=0;push([0,i]);});
+  while(heap.length){var it=pop(),st=it[1];if(done[st])continue;done[st]=1;var c=st>>1,hs=(st&1)?0:H[c],x=c%w,z=(c-x)/w;
+    for(var e=0;e<4;e++){var nx=x+D4[e][0],nz=z+D4[e][1];if(nx<0||nz<0||nx>=w||nz>=h)continue;var j=nz*w+nx,dig=H[j]>hs+JU,ns=j*2+(dig?1:0),nc=cost[st]+(dig?wDig:wWalk);if(nc<cost[ns]){cost[ns]=nc;push([nc,ns]);}}}
+  var out=new Float64Array(n);for(var i=0;i<n;i++)out[i]=Math.min(cost[i*2],cost[i*2+1]);return out;
+}
+// 掘る回数：スタートから、壁を何マス壊せば着くか
+function digCount(m){return costMap(m,m.starts,0,1);}
+// 道のり（歩く1、壁を壊して入る3）：1つのモードの公平さを見るため
+function walkCost(m,s){return costMap(m,[s],1,3);}
+// 宝石の検査（第6期）：高さ2以上・同じマスなし・スタートとそのすぐ隣にない・スタートから短辺の15%以上・宝石どうし3マス以上・掘れば届く
+function checkGems(m,count){
+  var w=m.w,h=m.h,H=m.heights,short=Math.min(w,h),bad=[],cells={},inWall=0,dig=digCount(m),maxDig=0,minSep=1e9;
+  m.treasures.forEach(function(t,k){
+    var i=t.z*w+t.x;
+    var dist=Math.min.apply(null,m.starts.map(function(s){return Math.hypot(s.x-t.x,s.z-t.z);}));
+    if(H[i]<2)bad.push('height'+H[i]);
+    if(!(dig[i]<1e9))bad.push('reach');else maxDig=Math.max(maxDig,dig[i]);
+    if(m.starts.some(function(s){return Math.abs(s.x-t.x)<=1&&Math.abs(s.z-t.z)<=1;}))bad.push('nearStart');
+    if(dist<short*0.15-1e-9)bad.push('dist'+dist.toFixed(1));
+    if(cells[i])bad.push('dup');cells[i]=1;
+    if(!(t.gem>=0&&t.gem<10&&t.gem===(t.gem|0)))bad.push('gem');
+    if(H[i]>=10)inWall++;
+    for(var q=0;q<k;q++)minSep=Math.min(minSep,Math.hypot(t.x-m.treasures[q].x,t.z-m.treasures[q].z));
+  });
+  if(count===10&&minSep<3)bad.push('sep'+minSep.toFixed(1));
+  if(m.treasure!==m.treasures[0])bad.push('treasure!=t0');
+  if(count===10){var g=m.treasures.map(function(t){return t.gem;}).sort();if(g.join()!=='0,1,2,3,4,5,6,7,8,9')bad.push('gems10:'+g.join(''));}
+  if(m.treasures.length!==count)bad.push('count'+m.treasures.length);
+  if(m.placement.dropped)bad.push('dropped:'+m.placement.fallback);
+  var fair=null;
+  if(count===1){var t0=m.treasures[0],i0=t0.z*w+t0.x,a=walkCost(m,m.starts[0])[i0],b=walkCost(m,m.starts[1])[i0];fair={a:a,b:b,diff:Math.abs(a-b),rel:Math.abs(a-b)/Math.max(1,Math.min(a,b))};}
+  return {bad:bad,inWall:inWall,pct:m.placement.pct,maxDig:maxDig,fair:fair};
+}
+// ===== 偏りの数値 =====
+// ふちからの距離：高さ2以上のマスについて、高さ2未満（床）のマスまでの4方向の距離（1＝ふち＝床に面している）。床は 0。
+function rimDist(m){
+  var w=m.w,h=m.h,H=m.heights,n=w*h,d=new Int32Array(n).fill(-1),q=[],i;
+  for(i=0;i<n;i++)if(H[i]<2){d[i]=0;q.push(i);}
+  for(var qh=0;qh<q.length;qh++){var c=q[qh],x=c%w,z=(c-x)/w;for(var e=0;e<4;e++){var nx=x+D4[e][0],nz=z+D4[e][1];if(nx<0||nz<0||nx>=w||nz>=h)continue;var j=nz*w+nx;if(d[j]<0){d[j]=d[c]+1;q.push(j);}}}
+  for(i=0;i<n;i++)if(d[i]<0)d[i]=99; // 床のない地図
+  return d;
+}
+function hBin(v){return v<2?'h0-1':v<=5?'h2-5':v<=9?'h6-9':'h10';}
+function dBin(v){return v===0?'floor':v===1?'d1':v===2?'d2':v===3?'d3':'d4+';}
+// 第5期（v10）の候補の規則を同じ地図で作り直したもの：歩いて行けるマス（登り5段まで）か、それに4方向で隣り合う
+// 高さ2以上のマス。スタートからの距離 D は 30%→15%（v10 と同じ）。v10 は候補から完全にランダムだったので、候補の割合＝置かれる割合。
+function oldPool(m,count){
+  var w=m.w,h=m.h,H=m.heights,n=w*h,seen=reachSet(m),short=Math.min(w,h),pool=[],i;
+  var st={};m.starts.forEach(function(s){st[s.z*w+s.x]=1;});
+  for(i=0;i<n;i++){if(st[i]||H[i]<2)continue;var x=i%w,z=(i-x)/w,ok=!!seen[i];
+    for(var e=0;e<4&&!ok;e++){var nx=x+D4[e][0],nz=z+D4[e][1];if(nx>=0&&nz>=0&&nx<w&&nz<h&&seen[nz*w+nx])ok=true;}
+    if(ok)pool.push(i);}
+  for(var pc=0.30;pc>=0.15-1e-9;pc-=0.05){var D=short*pc,l=pool.filter(function(c){var x=c%w,z=(c-x)/w;return Math.min.apply(null,m.starts.map(function(s){return Math.hypot(s.x-x,s.z-z);}))>=D;});if(l.length>=count)return l;}
+  return pool;
+}
+// 新しい規則の候補（mapgen.js と別に書いた）：高さ2以上のすべて、スタートの8近傍を除く、D は 30%→15%
+function newPool(m,count){
+  var w=m.w,h=m.h,H=m.heights,n=w*h,short=Math.min(w,h),pool=[],i;
+  for(i=0;i<n;i++){if(H[i]<2)continue;var x=i%w,z=(i-x)/w;if(m.starts.some(function(s){return Math.abs(s.x-x)<=1&&Math.abs(s.z-z)<=1;}))continue;pool.push(i);}
+  for(var pc=0.30;pc>=0.15-1e-9;pc-=0.05){var D=short*pc,l=pool.filter(function(c){var x=c%w,z=(c-x)/w;return Math.min.apply(null,m.starts.map(function(s){return Math.hypot(s.x-x,s.z-z);}))>=D;});if(l.length>=count)return l;}
+  return pool;
+}
+// 割合の集計：cells（マス番号）を高さ別・ふちからの距離別に数える
+function tally(m,cells,acc,rd){
+  rd=rd||rimDist(m);acc=acc||{n:0,h:{},d:{}};
+  cells.forEach(function(c){acc.n++;var hb=hBin(m.heights[c]),db=dBin(rd[c]);acc.h[hb]=(acc.h[hb]||0)+1;acc.d[db]=(acc.d[db]||0)+1;});
+  return acc;
+}
+// 色の落書きの絵（高さがいろいろの地図。白黒でない読み込みの絵の代わり）
+function crayonCanvas(seed){
+  var r=mulberry(seed),c=document.createElement('canvas');c.width=640;c.height=480;var g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,640,480);
+  for(var k=0;k<26;k++){var L=Math.floor(r()*220);g.fillStyle='rgb('+L+','+Math.floor(L*0.8+r()*40)+','+Math.floor(r()*255)+')';g.beginPath();g.ellipse(40+r()*560,40+r()*400,15+r()*70,15+r()*50,r()*3,0,7);g.fill();}
+  g.strokeStyle='#000';g.lineWidth=22;g.strokeRect(150,120,180,150);g.beginPath();g.arc(470,300,80,0,7);g.stroke();
+  return c;
+}
+// スタートの検査：高さ0、2つが12マス以上離れる、向いている方へ7マスまっすぐ進める（段差1以内・壁なし）、同じ広場
+function checkStarts(m){
+  var w=m.w,h=m.h,H=m.heights,bad=[],DXs=[0,1,0,-1],DZs=[-1,0,1,0];
+  m.starts.forEach(function(s,k){
+    if(H[s.z*w+s.x]!==0)bad.push('h'+k);
+    var run=0;for(var f=1;f<=7;f++){var x=s.x+DXs[s.dir]*f,z=s.z+DZs[s.dir]*f;if(x<0||z<0||x>=w||z>=h)break;var v=H[z*w+x];if(v>=10||Math.abs(v-H[s.z*w+s.x])>1)break;run++;}
+    if(run<7)bad.push('run'+k+'='+run);
+  });
+  var sep=Math.hypot(m.starts[0].x-m.starts[1].x,m.starts[0].z-m.starts[1].z);
+  if(sep<12)bad.push('sep'+sep.toFixed(0));
+  var seen=reachSet({w:w,h:h,heights:H,starts:[m.starts[0]]});if(!seen[m.starts[1].z*w+m.starts[1].x])bad.push('apart');
+  return {bad:bad,sep:sep};
+}
+// 部屋の検査：壁（高さ10）に囲まれた床の領域（ふちに触れない）。8マス以上を「部屋」とし、
+// スタートの広場から壁を何マス壊せば入れるか（0-1 BFS）の最大。壁の厚さ（壁のマスから床までの最大の距離）。
+function checkRooms(m){
+  var w=m.w,h=m.h,H=m.heights,n=w*h,lab=new Int32Array(n).fill(-1),regs=[],i;
+  for(i=0;i<n;i++){if(H[i]>=10||lab[i]>=0)continue;var id=regs.length,q=[i],sz=0,edge=false;lab[i]=id;
+    while(q.length){var c=q.pop(),x=c%w,z=(c-x)/w;sz++;if(x===0||z===0||x===w-1||z===h-1)edge=true;
+      D4.forEach(function(d){var nx=x+d[0],nz=z+d[1];if(nx<0||nz<0||nx>=w||nz>=h)return;var j=nz*w+nx;if(lab[j]<0&&H[j]<10){lab[j]=id;q.push(j);}});}
+    regs.push({size:sz,edge:edge});}
+  var startReg=lab[m.starts[0].z*w+m.starts[0].x];
+  var rooms=regs.map(function(r,k){return k;}).filter(function(k){return k!==startReg&&!regs[k].edge&&regs[k].size>=8;});
+  // 0-1 BFS：壁は1、床は0
+  var cost=new Int32Array(n).fill(1e9),dq=[],head=0;
+  for(i=0;i<n;i++)if(lab[i]===startReg){cost[i]=0;dq.push(i);}
+  // 簡単のため段階ごとの BFS
+  var frontier=dq,level=0;
+  while(frontier.length){var next=[];
+    // 同じ cost の床を広げる
+    for(var a=0;a<frontier.length;a++){var c=frontier[a],x=c%w,z=(c-x)/w;
+      for(var e=0;e<4;e++){var nx=x+D4[e][0],nz=z+D4[e][1];if(nx<0||nz<0||nx>=w||nz>=h)continue;var j=nz*w+nx,cc=cost[c]+(H[j]>=10?1:0);
+        if(cc<cost[j]){cost[j]=cc;if(cc===cost[c])frontier.push(j);else next.push(j);}}}
+    frontier=next;level++;}
+  var maxBreak=0,best=1e9;rooms.forEach(function(k){var mn=1e9;for(var j=0;j<n;j++)if(lab[j]===k&&cost[j]<mn)mn=cost[j];maxBreak=Math.max(maxBreak,mn);});
+  // 壁の厚さ：壁マスから床までの4方向距離の最大
+  var dist=new Int32Array(n).fill(-1),q2=[];for(i=0;i<n;i++)if(H[i]<10){dist[i]=0;q2.push(i);}
+  for(var qh=0;qh<q2.length;qh++){var c2=q2[qh],x2=c2%w,z2=(c2-x2)/w;for(var e2=0;e2<4;e2++){var ax=x2+D4[e2][0],az=z2+D4[e2][1];if(ax<0||az<0||ax>=w||az>=h)continue;var j2=az*w+ax;if(dist[j2]<0){dist[j2]=dist[c2]+1;q2.push(j2);}}}
+  var maxD=0,wall=0;for(i=0;i<n;i++){if(H[i]>=10){wall++;if(dist[i]>maxD)maxD=dist[i];}}
+  return {rooms:rooms.length,roomCells:rooms.reduce(function(s,k){return s+regs[k].size;},0),maxBreak:maxBreak,maxD:maxD,wallPct:Math.round(100*wall/n),startRegPct:Math.round(100*regs[startReg].size/n)};
+}
+function roundtrip(m){var d=MapGen.decode(JSON.parse(JSON.stringify(MapGen.encode(m))));
+  return JSON.stringify(d.treasures)===JSON.stringify(m.treasures)&&JSON.stringify(d.starts)===JSON.stringify(m.starts)&&d.w===m.w&&d.h===m.h;}
+function render(m,scale){
+  var c=document.createElement('canvas');c.width=m.w*scale;c.height=m.h*scale;var g=c.getContext('2d');
+  for(var z=0;z<m.h;z++)for(var x=0;x<m.w;x++){var v=Math.round(255*(1-m.heights[z*m.w+x]/10));g.fillStyle='rgb('+v+','+v+','+v+')';g.fillRect(x*scale,z*scale,scale,scale);}
+  function dot(p,col,r){g.fillStyle=col;g.beginPath();g.arc((p.x+.5)*scale,(p.z+.5)*scale,scale*r,0,7);g.fill();g.strokeStyle='#fff';g.stroke();}
+  m.treasures.forEach(function(t){dot(t,MapGen.GEMS[t.gem].color,1.6);});
+  m.starts.forEach(function(s){dot(s,'#05f',1.4);});
+  return c.toDataURL('image/png');
+}
+</script></body></html>

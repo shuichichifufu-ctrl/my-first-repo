@@ -1,5 +1,5 @@
 /* world.js — 3Dの世界（地形・シーカー・操作・カメラ・掘る演出・宝石・CPU）
-   「見つけて！PixSee」v11.0（第6期：視点3つ・ジャンプドリルがジャンプの役も持つ・setSafeArea）。公開するのは window.World だけ。THREE は r128 のグローバルを使う。
+   「見つけて！PixSee」v12.0（第7期：高さ10まで跳べる・load の cam・サイバーのテーマ／第6期：視点3つ・ジャンプドリルがジャンプの役も持つ・setSafeArea）。公開するのは window.World だけ。THREE は r128 のグローバルを使う。
    シーカーの3Dモデルは seeker.js の window.SeekerModel（無いときは箱で代用して止まらない）。
    宝石の種類は mapgen.js の MapGen.GEMS（無いときはこのファイルの GEM_TABLE）。 */
 (function () {
@@ -24,9 +24,15 @@
   var KEY_TURN = 2.6;     // ひだり・みぎ（キーボード）で回る速さ（ラジアン/秒）
   var SWIPE_GAIN = Math.PI; // 画面の幅いっぱいスワイプすると半回転
   var RAD = 0.3;          // 当たりの大きさ（中心から四角の半分）。1マスの通路を通れる
-  var GRAV = 22;          // ジャンプの重さ（見た目の高さ/秒²）
-  var JUMP_UP = 5;        // ジャンプで乗れる段数
-  var JUMP_EXTRA = 0.08;  // 頂点は 足元+5段 の見た目より少し上
+  // 第7期 0：高さ10の段にも跳んで上れる（JUMP_UP 5→10）。頂点が 約2倍高くなるので、重さを 22→28 にして
+  //   平らな所で 跳んでから着地まで を 今の 1.3倍以内におさえる：
+  //   床(高さ0)から 頂点 0.88→1.88、上がる速さ 6.22→10.26、0.566→0.733 秒（1.29倍）
+  //   段(高さ1以上)から 頂点 +1.08→+2.08、上がる速さ 6.89→10.79、0.627→0.771 秒（1.23倍）
+  //   空中で前へ進む速さには LEAP_FWD を掛けて、前へ進む距離は今までどおり 約2マス。
+  var GRAV = 28;          // ジャンプの重さ（見た目の高さ/秒²）。第6期までは 22
+  var JUMP_UP = 10;       // ジャンプで乗れる段数（第7期：5→10。WALL_H=10 の壁にも上れる）
+  var JUMP_EXTRA = 0.08;  // 頂点は 足元+JUMP_UP段 の見た目より少し上
+  var LEAP_FWD = 0.78;    // ジャンプ（とジャンプドリルの跳び）の空中で前へ進む速さの倍率（空中の時間が 1.23〜1.29倍になるぶん。距離を約2マスのままにする）
   var CROUCH = 0.13;      // 跳ぶ前に凹む時間
   // ---- 加速（まっすぐ進み続けている間だけ）----
   var ACCEL_STEP = 0.1;   // 1秒ごとに基本の速さの 10% ずつ
@@ -187,6 +193,18 @@
     gr.addColorStop(0, 'rgba(255,236,190,0.7)'); gr.addColorStop(1, 'rgba(255,236,190,0)');
     g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
     T.sky = new THREE.CanvasTexture(c);
+
+    // 第7期：サイバーの空（map.theme === 'cyber'）。上は黒に近い紺、地平線の近くは少し明るい紺に、シアンのやわらかい光の帯（動かない・点滅しない）
+    c = makeCanvas(256, 256); g = c.getContext('2d');
+    gr = g.createLinearGradient(0, 0, 0, 256);
+    gr.addColorStop(0, '#03060f'); gr.addColorStop(0.45, '#071430'); gr.addColorStop(0.78, '#0c2346'); gr.addColorStop(1, '#0f2f52');
+    g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+    gr = g.createLinearGradient(0, 150, 0, 256);
+    gr.addColorStop(0, 'rgba(70,230,255,0)'); gr.addColorStop(0.75, 'rgba(70,230,255,0.22)'); gr.addColorStop(1, 'rgba(70,230,255,0.08)');
+    g.fillStyle = gr; g.fillRect(0, 150, 256, 106);
+    g.fillStyle = 'rgba(120,240,255,0.10)'; // ごく淡い方眼（空の上のほう）
+    for (var q = 16; q < 256; q += 32) { g.fillRect(q, 0, 1, 150); g.fillRect(0, q * 0.6, 256, 1); }
+    T.skyCyber = new THREE.CanvasTexture(c);
   }
 
   /* ===== W05. ブロックのやわらかい陰影（シェーダー） ===== */
@@ -518,10 +536,12 @@
     S.camera.position.set(0, 10, 10);
 
     // 明かり：やわらかい環境光＋左上からの日ざし（色はほぼつけない：壁は墨色、床はクリーム色のまま見せる）
-    sc.add(new THREE.HemisphereLight(0xffffff, 0xf2eee6, 0.88));
+    S.hemi = new THREE.HemisphereLight(0xffffff, 0xf2eee6, 0.88);
+    sc.add(S.hemi);
     var sun = new THREE.DirectionalLight(0xffffff, 0.5);
     sun.position.set(-0.55, 1, -0.4);
     sc.add(sun);
+    S.sun = sun;
     // 宝の光
     S.gemLight = new THREE.PointLight(0xff5fc0, 0, 7, 2);
     sc.add(S.gemLight);
@@ -752,11 +772,27 @@
   }
 
   /* ===== W12. 読み込み ===== */
+  // 第7期：地図の見た目のテーマ。'cyber'（周期表など）は 空・かすみ・光を 暗い紺〜黒＋シアンに。それ以外は今までどおり。
+  //   地面・ブロックの色は map.colors のまま（ここでは変えない）
+  var THEMES = {
+    normal: { sky: 'sky', fog: HAZE, hemiSky: 0xffffff, hemiGround: 0xf2eee6, hemi: 0.88, sun: 0xffffff, sunI: 0.5, side: ISLAND_SIDE, lip: 0xfff3dc, shadow: 0x5d7f9a },
+    cyber: { sky: 'skyCyber', fog: 0x0a1a33, hemiSky: 0xe2f8ff, hemiGround: 0x16304f, hemi: 0.95, sun: 0x9becff, sunI: 0.55, side: 0x0d1d38, lip: 0x3fe0ff, shadow: 0x000000 }
+  };
+  function applyTheme(name) {
+    var th = THEMES[name] || THEMES.normal;
+    S.theme = THEMES[name] ? name : 'normal'; S.th = th;
+    if (!S.scene) return;
+    S.scene.background = T[th.sky];
+    if (S.scene.fog) S.scene.fog.color.setHex(th.fog);
+    if (S.hemi) { S.hemi.color.setHex(th.hemiSky); S.hemi.groundColor.setHex(th.hemiGround); S.hemi.intensity = th.hemi; }
+    if (S.sun) { S.sun.color.setHex(th.sun); S.sun.intensity = th.sunI; }
+  }
   function load(map, opts) {
     if (!S.inited) { if (S.container) init(S.container); else throw new Error('World.init を先に呼んでください'); }
     clearLevel();
     opts = opts || {};
     S.map = map; S.w = map.w; S.h = map.h;
+    applyTheme(map.theme === 'cyber' ? 'cyber' : 'normal');
     var N = S.w * S.h;
     S.heights = new Uint8Array(map.heights); // 自分用の写し（掘ると書きかえる）
     S.colors = new Uint8Array(map.colors);
@@ -814,7 +850,9 @@
     S.camBlendT = 1; S.chaseLift = 0; S.camY = S.me.y;
     S.sideK = 1; S.orbitK = 0; S.idleT = 0; S.faceHold = 0; S.moved = false; S.gemCam = null; S.gemCamK = 0;
     S.camera.far = overheadHeight() * 1.6 + 60; S.camera.updateProjectionMatrix();
-    S.camMode = CAM_CHASE; S.intro = { t: 0 }; S.topFlag = null; // 開始演出：真上（そら）から → おいかけへ
+    // 第7期 6c：開始演出のあとの視点は opts.cam（0 おいかけ／1 みわたし／2 そら）。無いときは 1＝みわたし
+    var cm = opts.cam == null || !isFinite(+opts.cam) ? CAM_WIDE : clamp(Math.round(+opts.cam), 0, CAM_N - 1);
+    S.camMode = cm; S.intro = { t: 0 }; S.topFlag = null; // 開始演出：真上（そら）から → opts.cam の視点へ
     var pose = poseFor(CAM_TOP);
     S.camera.position.copy(pose.p); S.camera.quaternion.copy(pose.q);
     fitNear();
@@ -932,7 +970,7 @@
     // 地図の島：床のすぐ下に、土の色の厚い板（上のふちに細いクリーム色の帯）。側面は日ざしで面ごとに明るさが変わる
     var TH = 1.4;
     var ig = new THREE.BoxGeometry(w + 0.06, TH, h + 0.06); ig.translate(0, -TH / 2 - 0.004, 0);
-    var ipos = ig.attributes.position, icol = new Float32Array(ipos.count * 3), side = new THREE.Color(ISLAND_SIDE), lip = new THREE.Color(0xfff3dc);
+    var ipos = ig.attributes.position, icol = new Float32Array(ipos.count * 3), side = new THREE.Color(S.th ? S.th.side : ISLAND_SIDE), lip = new THREE.Color(S.th ? S.th.lip : 0xfff3dc);
     for (var i = 0; i < ipos.count; i++) {
       var yy = ipos.getY(i), k = yy > -0.05 ? 1 : 0, cc = k ? lip : side;
       var dk = yy < -TH + 0.01 ? 0.86 : 1; // 下のほうを少し暗く
@@ -943,7 +981,7 @@
     var island = new THREE.Mesh(ig, im); island.position.set(w / 2, 0, h / 2); add(island);
     // 島の下のやわらかい影（空に浮かんでいるように。メニューの島の下の影と同じ）
     var sg = new THREE.PlaneGeometry(1, 1); sg.rotateX(-Math.PI / 2);
-    var sm = new THREE.MeshBasicMaterial({ map: T.softRect, color: 0x5d7f9a, transparent: true, opacity: 0.42, depthWrite: false });
+    var sm = new THREE.MeshBasicMaterial({ map: T.softRect, color: S.th ? S.th.shadow : 0x5d7f9a, transparent: true, opacity: 0.42, depthWrite: false });
     var ish = new THREE.Mesh(sg, sm); ish.scale.set((w + 2) * 1.46, 1, (h + 2) * 1.46); ish.position.set(w / 2 + 1.2, -TH - 3, h / 2 + 1.6); add(ish);
     L.dispose.push(tex, fg, fm, ig, im, sg, sm);
   }
@@ -1637,6 +1675,7 @@
       if (Math.abs(wrapAng(a.heading - a.accHeading)) > ACCEL_TURN) accelReset(a); // 向きが変わった
       var mul = 1 + ACCEL_STEP * a.stage;
       var sp = (a.air ? Math.max(a.speed * mul, AIR_SPEED * S.speedMul) : a.speed * mul) * fwdIn;
+      if (a.air && A && (A.name === 'jump' || leap)) sp *= LEAP_FWD; // 第7期：高く跳ぶぶん空中が長いので、前へは今までと同じ約2マス
       if (A && A.phase === 'crouch') sp *= 0.3;
       var want = sp * dt, got = moveActor(a, want, false);
       if (a._blocked && got < want * 0.5) accelReset(a); // 壁にぶつかった
@@ -2632,7 +2671,7 @@
       var me = S.me, c = S.cpu;
       function A(a) { return a ? { x: a.wx, z: a.wz, cx: Math.floor(a.wx), cz: Math.floor(a.wz), y: a.y, lv: a.lv, heading: a.heading, dir: dir4(a.heading), air: a.air, act: a.act ? a.act.name + ':' + (a.act.phase || '') : null, flip: a.flip, squash: a.squash, hatF: a.hatF, tip: a.tip, stage: a.stage, cycles: a.act && a.act.cycles } : null; }
       return {
-        cam: S.camMode, blend: S.camBlendT, intro: S.intro ? S.intro.t : -1, paused: S.paused, frozen: S.frozen, running: S.running, time: S.time,
+        cam: S.camMode, theme: S.theme, blend: S.camBlendT, intro: S.intro ? S.intro.t : -1, paused: S.paused, frozen: S.frozen, running: S.running, time: S.time,
         me: A(me), mode: S.mode, search: S.search, over: S.over, scores: scoresView(), mapVer: S.mapVer, pitch: S.pitch,
         cpu: c ? A(c) : null,
         treasures: S.treasures.map(function (t) { return { x: t.x, z: t.z, gem: t.gem, h: S.heights[idx(t.x, t.z)], owner: t.owner, anim: t.anim ? Math.round(t.anim.t * 100) / 100 : -1, shown: t.mesh.visible, beam: t.beam.visible }; }),

@@ -55,9 +55,9 @@ const near = (a, b, t) => Math.abs(a - b) < t;
       return out;
     });
     ok('World.CAMERAS = おいかけ・みわたし・そら', r.names === 'おいかけ,みわたし,そら', r.names);
-    ok('開始演出のあとは おいかけ(0)', r.introCam === 0 && r.afterIntro === 0 && r.introDone === -1, JSON.stringify([r.introCam, r.afterIntro, r.introDone]));
-    ok("'cam'：開始演出の真上で top=true → 演出のあと (false, 0)", r.logIntro.length && r.logIntro[0][0] === true && r.logAfter[r.logAfter.length - 1][0] === false && r.logAfter[r.logAfter.length - 1][1] === 0, JSON.stringify(r.logAfter));
-    ok('cycleCamera：0→1→2→0→1', r.seq === '0,1,2,0,1', r.seq);
+    ok('開始演出のあとは みわたし(1)（第7期 6c：cam を渡さないときの既定）', r.introCam === 1 && r.afterIntro === 1 && r.introDone === -1, JSON.stringify([r.introCam, r.afterIntro, r.introDone]));
+    ok("'cam'：開始演出の真上で top=true → 演出のあと (false, 1)", r.logIntro.length && r.logIntro[0][0] === true && r.logAfter[r.logAfter.length - 1][0] === false && r.logAfter[r.logAfter.length - 1][1] === 1, JSON.stringify(r.logAfter));
+    ok('cycleCamera：1→2→0→1→2（第7期：みわたしから始まる）', r.seq === '1,2,0,1,2', r.seq);
     ok("'cam'(top) は そら(2) でだけ true", JSON.stringify(r.log) === '[[true,2],[false,1]]', JSON.stringify(r.log));
     ok('setCamera(n) は 0〜2 にまるめる（5→2、-1→2）', r.set5 === 2 && r.setM1 === 2, `${r.set5} ${r.setM1}`);
   }
@@ -142,7 +142,7 @@ const near = (a, b, t) => Math.abs(a - b) < t;
     ok('短押し（すすむ あり）：前へ約2マス（1.55〜2.7。ゆっくり〜はやい）・ジャンプとの差 0.35 マス以内・掘らない・逆さにならない', all.every((q) => q.jdFwd.dist >= 1.55 && q.jdFwd.dist <= 2.7 && Math.abs(q.jdFwd.dist - q.jumpFwd.dist) <= 0.35 && q.jdFwd.terrain === 0 && q.jdFwd.flipMax === 0 && q.jdFwd.act === null),
       Object.entries(r).map(([k, q]) => `${k}: JD ${q.jdFwd.dist} / jump ${q.jumpFwd.dist}`).join('  '));
     ok('短押し（その場）：真上に跳ぶ（横に動かない）・掘らない', all.every((q) => Math.abs(q.jdUp.dist) < 0.02 && q.jdUp.terrain === 0 && q.jdUp.act === null), JSON.stringify(all.map((q) => q.jdUp)));
-    ok('跳ぶ高さはジャンプと同じ（足元+5段の上 0.88 まで。差 0.03 以内）', all.every((q) => near(q.jdUp.apex, q.jumpUp.apex, 0.03) && q.jdUp.apex >= 0.87 && near(q.jdFwd.apex, q.jumpFwd.apex, 0.03)), all.map((q) => `${q.jdUp.apex}/${q.jumpUp.apex}`).join(' '));
+    ok('跳ぶ高さはジャンプと同じ（第7期：足元+10段の上 1.88 まで。差 0.03 以内）', all.every((q) => near(q.jdUp.apex, q.jumpUp.apex, 0.03) && q.jdUp.apex >= 1.87 && near(q.jdFwd.apex, q.jumpFwd.apex, 0.03)), all.map((q) => `${q.jdUp.apex}/${q.jumpUp.apex}`).join(' '));
   }
   // 4b. 長く押す：着地したマスで足元を掘る（その場・前へ）。着地までに離すと掘らない
   {
@@ -185,7 +185,7 @@ const near = (a, b, t) => Math.abs(a - b) < t;
     ok('長押しでも着地の前に離せば掘らずに着地（逆さが戻ってから。地面にもぐらない）', r.release.flipBefore > 0.5 && r.release.terrain === 0 && r.release.lv === 5 && r.release.act === null && r.release.flip < 0.05 && r.release.lowVsTop > -0.03, JSON.stringify(r.release));
     ok("'action'：jumpDrill → jumpDrillEnd", r.actions === 'jumpDrill,jumpDrillEnd', r.actions);
   }
-  // 4c. 溝・崖を越える／5段に乗る／6段には乗れない（壁で止まって落ちる）
+  // 4c. 溝・崖を越える／10段に乗る／11段には乗れない（壁で止まって落ちる）（第7期：JUMP_UP 5→10）
   {
     const r = await ev(() => {
       const out = {};
@@ -208,16 +208,16 @@ const near = (a, b, t) => Math.abs(a - b) < t;
       // 幅2の崖（x=10,11）も越える（ジャンプと同じ）
       out.gap2 = run((m) => { m.box(0, 0, 40, 20, 3); m.box(10, 0, 2, 20, 0); }, 5.5, 9.55, 150);
       out.jumpGap2 = (() => { const m = flatMap(40, 20, []); m.box(0, 0, 40, 20, 3); m.box(10, 0, 2, 20, 0); loadMap6(m); World._setPose(5.5, 10.5, -Math.PI / 2); World._step(3); World.press('fwd', true); let t = false, minLv = 99; for (let k = 0; k < 150; k++) { World._step(1, 1 / 60); const d = World._debug().me; if (!t && d.x >= 9.55) { World.press('jump', true); World.press('jump', false); t = true; } if (!d.air) minLv = Math.min(minLv, d.lv); } World.press('fwd', false); World._step(30); return { minLv, cx: World._debug().me.cx }; })();
-      // 高さ5のブロックへ（となりのマスから）
-      out.up5 = run((m) => { m.box(12, 0, 3, 20, 5); }, 9.5, 11.0, 60);
-      // 高さ6のブロックには乗れない（壁で止まって落ちる）
-      out.up6 = run((m) => { m.box(12, 0, 3, 20, 6); }, 9.5, 11.0, 60);
+      // 高さ10のブロック（壁）へ（となりのマスから）
+      out.up5 = run((m) => { m.box(12, 0, 3, 20, 10); }, 9.5, 11.0, 80);
+      // 高さ11のブロックには乗れない（壁で止まって落ちる）
+      out.up6 = run((m) => { m.box(12, 0, 3, 20, 11); }, 9.5, 11.0, 80);
       return out;
     });
     ok('短押し：幅1の溝を越える（落ちない）', r.ditch.minLv === 3 && r.ditch.cx >= 11 && r.ditch.terrain === 0, JSON.stringify(r.ditch));
     ok('短押し：幅2の崖も越える（ふつうのジャンプも同じ）', r.gap2.minLv === 3 && r.gap2.cx >= 12 && r.jumpGap2.minLv === 3, JSON.stringify([r.gap2, r.jumpGap2]));
-    ok('短押し：高さ5（JUMP_UP）のブロックに乗れる', r.up5.lv === 5 && r.up5.terrain === 0, JSON.stringify(r.up5));
-    ok('短押し：高さ6には乗れない（壁で止まって落ちる。壁の中へ入らない）', r.up6.lv === 0 && r.up6.maxX <= 12 - 0.3 + 1e-6, JSON.stringify(r.up6));
+    ok('短押し：高さ10（JUMP_UP）のブロックに乗れる', r.up5.lv === 10 && r.up5.terrain === 0, JSON.stringify(r.up5));
+    ok('短押し：高さ11には乗れない（壁で止まって落ちる。壁の中へ入らない）', r.up6.lv === 0 && r.up6.maxX <= 12 - 0.3 + 1e-6, JSON.stringify(r.up6));
   }
   // 4d. ジャンプドリル中もカメラは真うしろ
   {

@@ -1,17 +1,18 @@
-// ui.js : 「見つけて！PixSee v11.0」の画面と操作。7ステート（boot・title・setting・play・ending・total・quit）、ボタン、モーダル、カウントダウン、
+// ui.js : 「見つけて！PixSee v12.0」の画面と操作。7ステート（boot・title・setting・play・ending・total・quit）、ボタン、モーダル、カウントダウン、
 // 獲得宣言、擬音、ソナー、スワイプ、上の帯（ことばの いみ）、連戦（1・3・5・10かい）、そら視点の 安全な四角（World.setSafeArea）、全体の配線。
 // 公開するのは window.App だけ。World / MapGen / Net / Sfx / SeekerModel が無くても落ちないよう、すべて call() 経由で呼ぶ。
 (function () {
   'use strict';
 
   /* ===== U01. 定数と小さな道具 ===== */
-  var VERSION = 'v11.0';
+  var VERSION = 'v12.0';
   var INK = '#2b2f3a';
   // 視点の名前（ボタンには いまの視点の名前を出す）。第6期は 3つ（0 おいかけ／1 みわたし／2 そら）。
   // World.CAMERAS が あれば その順（古い World の 4つ ['め',…] でも うごく）
   var CAM_FALLBACK = ['おいかけ', 'みわたし', 'そら'];
   function camNames() { var c = prop('World', 'CAMERAS'); return (c && c.length) ? c : CAM_FALLBACK; }
   function chaseCam() { var i = camNames().indexOf('おいかけ'); return i >= 0 ? i : 0; }
+  function miwaCam() { var i = camNames().indexOf('みわたし'); return i >= 0 ? i : Math.min(1, camNames().length - 1); }
   var SERIES_NS = [1, 3, 5, 10];                        // 連戦の かいすう
   var LEVELS = ['easy', 'normal', 'hard'];
   var LEVEL_NAME = { easy: 'やさしい', normal: 'ふつう', hard: 'むずかしい' };
@@ -36,7 +37,7 @@
   var SWIPE_TURN_PER_WIDTH = Math.PI * 1.5;
   var SWIPE_START = 1.2;      // なぞり始めの しきい値（cqmin）。これより小さい ゆれは 無視
   var MAP_KINDS = [            // ちずの種類（見出し・タブの順）。第6期：イラストを なくし れきし を たした
-    { kind: 'yoji', name: 'よじじゅくご' }, { kind: 'kotowaza', name: 'ことわざ' }, { kind: 'eigo', name: 'えいご' }, { kind: 'rekishi', name: 'れきし' }];
+    { kind: 'yoji', name: 'よじじゅくご' }, { kind: 'kotowaza', name: 'ことわざ' }, { kind: 'eigo', name: 'えいご' }, { kind: 'rekishi', name: 'れきし' }, { kind: 'genso', name: 'げんそ' }];
   var ONO_TEXT = { jump: 'ビョーン！', drill: 'ゴゴゴゴゴ', bump: 'ガン！', 'break': 'ガラッ' };
   var doc = document;
 
@@ -65,10 +66,13 @@
   var uid = 0; function nid(p) { return p + (++uid); }
 
   /* ===== U02. 設定と記録（localStorage。読めなくても既定値で動く） ===== */
-  // 保存は 'pixsee.settings'。版の番号 v を入れる（第6期は v:11）。
+  // 保存は 'pixsee.settings'。版の番号 v を入れる（第7期は v:12）。
   //   v の無い（v9 までの）保存：swipeRev と search を 新しい既定（はんたい・ソナーだけ）に。
   //   v<11 の保存：おんがく（bgm）を 新しい既定の わくわく に（ほかの値は そのまま引きつぐ）
-  var KEY_SET = 'pixsee.settings', KEY_REC = 'pixsee.record', SET_VER = 11;
+  //   v<12 の保存：スピードを 新しい既定の ふつう に（第7期 6b）。視点は 保存しない（毎回 みわたしで はじまる：6c）
+  var KEY_SET = 'pixsee.settings', KEY_REC = 'pixsee.record', SET_VER = 12;
+  // コレクションカード（第7期 2）：見本ごとの クリア回数 { "<見本の id>": 回数 }
+  var KEY_CLR = 'pixy_clear_records';
   function lsGet(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { window.localStorage.setItem(k, v); } catch (e) {} }
   function readJSON(k) { try { var t = lsGet(k); return t ? JSON.parse(t) : null; } catch (e) { return null; } }
@@ -91,8 +95,8 @@
       if (LEVELS.indexOf(o.level) >= 0) d.level = o.level;
       if (typeof o.palette === 'number' && o.palette >= 0 && o.palette <= 9) d.palette = Math.floor(o.palette);
       if (since10 && (o.search === 'light' || o.search === 'sonar')) d.search = o.search;
-      if (SPEEDS.indexOf(o.speed) >= 0) d.speed = o.speed;
-      if (v >= SET_VER && typeof o.bgm === 'string' && TRACKS_FALLBACK.concat(playTracks()).some(function (t) { return t.name === o.bgm; })) d.bgm = o.bgm; // v<11 は わくわく
+      if (v >= 12 && SPEEDS.indexOf(o.speed) >= 0) d.speed = o.speed; // v<12 は ふつう
+      if (v >= 11 && typeof o.bgm === 'string' && TRACKS_FALLBACK.concat(playTracks()).some(function (t) { return t.name === o.bgm; })) d.bgm = o.bgm; // v<11 は わくわく
       if (SERIES_NS.indexOf(o.rounds) >= 0) d.rounds = o.rounds;
     }
     return d;
@@ -119,6 +123,18 @@
   var settings = defaultSettings(), record = defaultRecord();
   function saveSettings() { var o = JSON.parse(JSON.stringify(settings)); o.v = SET_VER; lsSet(KEY_SET, JSON.stringify(o)); }
   function saveRecord() { lsSet(KEY_REC, JSON.stringify(record)); }
+  // クリア回数：読めない・こわれた値は 0 として あつかう
+  function loadClears() {
+    var o = readJSON(KEY_CLR), d = {};
+    if (o && typeof o === 'object' && !Array.isArray(o)) for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) { var n = num(o[k]); if (n > 0) d[k] = n; }
+    return d;
+  }
+  var clears = {};
+  function clearsOf(id) { return num(clears[id]); }
+  function addClear(id) { if (!id || id === 'file') return; clears = loadClears(); clears[id] = clearsOf(id) + 1; lsSet(KEY_CLR, JSON.stringify(clears)); }
+  function clearTotal() { var t = 0; for (var k in clears) t += num(clears[k]); return t; }
+  // 色の 段：0回 0／1〜9回 1／10〜19回 2 … 90〜99回 10／100回〜 11（ダイヤ）
+  function clearTier(n) { n = num(n); return n <= 0 ? 0 : Math.min(11, Math.floor(n / 10) + 1); }
   function recOf(kind, o, level) {
     if (kind === 'solo') return record.solo;
     return o === 'net' ? record[kind].net : record[kind].cpu[level];
@@ -163,17 +179,9 @@
   }
   // コンピューターの色：プレイヤーと かぶらない色（見分けやすい順に えらぶ）
   function cpuPalette(mine) { var order = [1, 0, 3, 2, 5, 4, 6, 9, 8, 7]; for (var i = 0; i < order.length; i++) if (order[i] !== mine) return order[i]; return 1; }
-  var previewCache = {};
-  // 色のプレビュー：SeekerModel.preview(n, size) があれば その絵。なければ（または失敗したら）この中の SVG
+  // 色のプレビュー：この中の SVG（キャタピラが いちばん 手前。第7期 6d。SeekerModel.preview の 絵は キャタピラが 体の うしろに なるので つかわない）
   function seekerPic(n, cls) {
-    var key = n + '';
-    if (previewCache[key] === undefined) {
-      var u = '';
-      try { u = call('SeekerModel', 'preview', n, 160) || ''; } catch (e) { u = ''; }
-      previewCache[key] = (typeof u === 'string' && u.indexOf('data:image') === 0) ? u : '';
-    }
-    var src = previewCache[key];
-    return src ? '<img class="' + (cls || '') + '" alt="" src="' + src + '">' : '<i class="sk ' + (cls || '') + '">' + mascot(pal(n)) + '</i>';
+    return '<i class="sk ' + (cls || '') + '">' + mascot(pal(n)) + '</i>';
   }
   var GEM_FALLBACK = [
     { id: 'diamond', name: 'ダイヤモンド', color: '#e9f6ff', glow: '#ffffff' },
@@ -249,10 +257,6 @@
       '<linearGradient id="' + gd + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + shade(trk, 0.25) + '"/><stop offset="1" stop-color="' + shade(trk, -0.15) + '"/></linearGradient>' +
       '<clipPath id="' + cl + '"><path d="M55 22h34L72 2z"/></clipPath></defs>' +
       '<ellipse cx="62" cy="101" rx="46" ry="5.5" fill="rgba(43,47,58,.16)"/>' +
-      '<rect x="18" y="77" width="90" height="20" rx="10" fill="url(#' + gd + ')"/>' +
-      '<rect x="22" y="80" width="82" height="3" rx="1.5" fill="rgba(255,255,255,.18)"/>' +
-      '<circle cx="36" cy="87.5" r="6.5" fill="' + shade(trk, 0.5) + '"/><circle cx="62" cy="87.5" r="6.5" fill="' + shade(trk, 0.5) + '"/><circle cx="88" cy="87.5" r="6.5" fill="' + shade(trk, 0.5) + '"/>' +
-      '<circle cx="36" cy="87.5" r="2.4" fill="' + trk + '"/><circle cx="62" cy="87.5" r="2.4" fill="' + trk + '"/><circle cx="88" cy="87.5" r="2.4" fill="' + trk + '"/>' +
       '<ellipse cx="44" cy="55" rx="23" ry="29" fill="url(#' + gb + ')"/>' +
       '<rect x="44" y="26" width="30" height="58" fill="url(#' + gb + ')"/>' +
       '<path d="M44 30h30" stroke="rgba(255,255,255,.35)" stroke-width="3" stroke-linecap="round"/>' +
@@ -266,6 +270,11 @@
       '<g clip-path="url(#' + cl + ')"><rect x="50" y="0" width="44" height="24" fill="#2a9fd4"/>' +
       '<path d="M50 20 94 2M50 12 94-6M50 28 94 10" stroke="#ffd54f" stroke-width="4.5"/>' +
       '<path d="M72 2 89 22H72z" fill="rgba(0,0,0,.12)"/></g>' +
+      // キャタピラは 体の あとに かく（いちばん 手前。第7期 6d）
+      '<rect x="18" y="77" width="90" height="20" rx="10" fill="url(#' + gd + ')"/>' +
+      '<rect x="22" y="80" width="82" height="3" rx="1.5" fill="rgba(255,255,255,.22)"/>' +
+      '<circle cx="36" cy="87.5" r="6.5" fill="' + shade(trk, 0.5) + '"/><circle cx="62" cy="87.5" r="6.5" fill="' + shade(trk, 0.5) + '"/><circle cx="88" cy="87.5" r="6.5" fill="' + shade(trk, 0.5) + '"/>' +
+      '<circle cx="36" cy="87.5" r="2.4" fill="' + trk + '"/><circle cx="62" cy="87.5" r="2.4" fill="' + trk + '"/><circle cx="88" cy="87.5" r="2.4" fill="' + trk + '"/>' +
       '</svg>';
   }
   function robot() { // コンピューター（だれと？の絵）
@@ -366,6 +375,7 @@
   // 部品の絵（操作ボタン・設定）：塗りの面と明暗だけ。線の太いふちは使わない
   var SETICO = {
     fwd: '<svg viewBox="0 0 48 56"><path d="M24 3c1 0 1.900.400 2.500 1.200l12 15c1.200 1.500.1 3.800-1.900 3.800H31v8H17v-8h-5.600c-2 0-3.100-2.300-1.900-3.800l12-15C22.100 3.400 23 3 24 3z" fill="#fff"/><path d="M12 38l12-9 12 9M12 50l12-9 12 9" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity=".75"/></svg>',
+    back: '<svg viewBox="0 0 48 32"><path d="M24 29c-.8 0-1.500-.3-2-.9l-9-10.500c-1-1.200-.1-3 1.400-3H19V4h10v10.600h4.600c1.500 0 2.400 1.800 1.400 3l-9 10.500c-.5.600-1.200.9-2 .9z" fill="#fff"/></svg>',
     jump: '<svg viewBox="0 0 64 64"><rect x="12" y="55" width="40" height="6" rx="3" fill="#c79a1a" opacity=".55"/>' +
       '<path d="M22 52 42 47 22 42 42 37 22 32" fill="none" stroke="#8a6a00" stroke-width="4.500" stroke-linecap="round" stroke-linejoin="round"/>' +
       '<path d="M32 3c.9 0 1.700.400 2.300 1.100l11 12.500c1.100 1.300.2 3.400-1.600 3.400H39v8.500c0 1.100-.9 2-2 2H27c-1.100 0-2-.9-2-2V20h-4.700c-1.800 0-2.700-2.100-1.600-3.400l11-12.500C30.300 3.400 31.100 3 32 3z" fill="' + INK + '"/></svg>',
@@ -495,10 +505,10 @@
   var opp = '';                   // 'cpu' | 'net' | ''
   var netRole = '', netOn = false, netTok = 0, netConnected = false, joined = false;
   var code = '', remotePal = null, netPals = null, netSearch = null;
-  var sel = null, loading = false;
+  var sel = null, loading = false, loadTok = 0, loadingPlay = false;
   var map = null, myIndex = 0, camMode = 0, running = false, modalOpen = false, isPaused = false;
   // 連戦：{ n, ids:[見本の id], i:いまの回（0から）, rounds:[{title, res, a, b, time}], kind }。1かいの ときは null
-  var series = null, pendingIds = null, queuedMap = null, queueTimer = 0, pickHead = '', lastSafe = null;
+  var series = null, slots = [], slotAt = 0, queuedMap = null, queueTimer = 0, pickHead = '', lastSafe = null;
   var pressed = {}, guard = false, hostRetry = 0, recorded = false, ended = false, modalKind = 'quit', sw = null, tipTimer = 0, endTimer = 0, readyTimer = 0;
   var navKey = '', noticeTimer = 0;
   var remotePaused = false, sentPause = false; // 通信：ともだちが ホームのモーダルを開いている／自分が止めたことを 知らせたか
@@ -568,12 +578,13 @@
     // タイトル：「はじめる」だけ（下の中央）。「せってい」は 左上の 歯車のボタン（#gear）
     if (state === 'title') return [{ label: 'はじめる', icon: 'play', kind: 'primary hero', fn: startHow }];
     if (state === 'setting') {
-      if (sub === 'pick' && sel && !loading) return [{ label: 'しゅっぱつ！', icon: 'go', kind: 'primary', fn: depart }];
+      if (sub === 'pick' && !loading && !loadingPlay && (seriesMode() || sel)) return [{ label: 'しゅっぱつ！', icon: 'go', kind: 'primary', fn: depart }];
       if (sub === 'keypad' && code.length === 4) return [{ label: 'つなぐ！', icon: 'link', kind: 'primary', fn: doJoin }];
       if (sub === 'error') return [{ label: 'もういちど', icon: 'again', kind: 'primary', fn: retry }];
       return [];
     }
     if (state === 'ending') {
+      if (loadingPlay) return [];
       // 連戦：つぎの回へ（クライアントは ホストを まつ「まってね」）／さいごの回の あとは ごうけい
       if (series && series.i < series.n - 1) {
         if (opp === 'net' && netRole === 'join') return [{ label: 'まってね', icon: 'again', kind: 'secondary wait', fn: function () {} }];
@@ -592,7 +603,7 @@
   }
   function renderNav() {
     var items = navItems();
-    var key = state + '|' + sub + '|' + items.map(function (i) { return i.label || '-'; }).join('/');
+    var key = state + '|' + sub + '|' + (loadingPlay ? 'L' : '') + items.map(function (i) { return i.label || '-'; }).join('/');
     if (key === navKey) return;
     navKey = key;
     els.nav.innerHTML = '';
@@ -635,7 +646,7 @@
   }
   function leavePlayFx() {
     counting = false; phase = 'idle'; ann = null; annQueue = [];
-    doc.body.classList.remove('counting', 'announcing', 'frozen', 'camtop', 'noband');
+    doc.body.classList.remove('counting', 'announcing', 'frozen', 'camtop', 'noband', 'prestart');
     gemGlowT = -1; clearTimeout(glowTimer); if (els.sonar) els.sonar.classList.remove('glow');
     call('Sfx', 'engine', 'idle', 0);
     clearOno();
@@ -661,7 +672,7 @@
     opp = o; sel = null; loading = false;
     if (o === 'cpu') { renderLevels(); setSub('level'); } else { netRole = ''; setSub('choice'); }
   }
-  function goPick(head) { sel = null; loading = false; pendingIds = null; pickHead = head || HEADS.pick; renderCards(); renderPreview(); setSub('pick', head); updatePickHead(); rowEdges(); } // 列が 見えてから はしの ぼかし・矢印を きめる
+  function goPick(head) { sel = null; loading = false; resetSlots(false); clears = loadClears(); pickHead = head || HEADS.pick; renderCards(); renderPreview(); setSub('pick', head); updatePickHead(); rowEdges(); } // 列が 見えてから はしの ぼかし・矢印を きめる
   function openSettings() { renderSettings(); enterSetting('opts'); }
   function backFromSetting() {
     var s = sub;
@@ -735,7 +746,7 @@
     h('hint-speed', { fast: 'シーカーも コンピューターも はやいよ', normal: 'ちょうど いい はやさだよ', slow: 'ゆっくり すすむよ' }[settings.speed] || '');
     // おんがくは えらぶと すぐ かわるので 説明の 行は ない（高さを とらない）
     var t = recTotals();
-    h('hint-record', 'ぜんぶで ' + t.all + 'かい');
+    h('hint-record', 'くらべっこ ' + t.all + 'かい・カード ★' + clearTotal());
   }
   // ボタンの data-val を 設定の値に：さがしかた・スピード・おんがく は 文字のまま、ほかは 1/0 → true/false
   function optVal(k, raw) { return (k === 'search' || k === 'speed' || k === 'bgm') ? raw : (raw === '1'); }
@@ -756,7 +767,8 @@
     });
   }
   // 第6期 1c：タイトルには くらべっこの きろくを 出さない（記録の 保存と、せっていの「きろくを けす」は そのまま）
-  function resetRecord() { record = defaultRecord(); saveRecord(); renderSettings(); renderLevels(); }
+  // きろくを けす：くらべっこの きろく と コレクションカードの クリア回数（pixy_clear_records）の 両方（確認の モーダルの あと）
+  function resetRecord() { record = defaultRecord(); saveRecord(); clears = {}; try { window.localStorage.removeItem(KEY_CLR); } catch (e) {} renderSettings(); renderLevels(); }
 
   /* ===== U11. ちずえらび（見本・よみこみ。きみの シーカーの プレビューつき） ===== */
   var thumbs = {};
@@ -813,13 +825,14 @@
     return out;
   }
   function twoLines(t) { return splitLines(t, 6); }
+  // コレクションカード（第7期 2）：上に 文字、下に よみ、左上の 角に クリア回数「★12」。クリア回数で 背景と 枠の 色が かわる（clearTier）
   function cardFor(p) {
-    var k = kindOf(p), c = doc.createElement('button');
-    c.type = 'button'; c.tabIndex = -1; c.className = 'card ' + k; c.setAttribute('data-id', p.id); c.setAttribute('data-kind', k);
-    var mean = k === 'eigo' ? (p.meaning || '') : (k === 'rekishi' ? yearOf(p.meaning) : '');
-    c.innerHTML = '<span class="kan"></span><span class="yomi"></span>' + (mean ? '<span class="mean"></span>' : '');
+    var k = kindOf(p), c = doc.createElement('button'), n = clearsOf(p.id), tier = clearTier(n);
+    c.type = 'button'; c.tabIndex = -1; c.className = 'card ' + k + ' tier t' + tier; c.setAttribute('data-id', p.id); c.setAttribute('data-kind', k); c.setAttribute('data-tier', tier);
+    var mean = k === 'eigo' ? (p.meaning || '') : (k === 'rekishi' ? (p.year ? p.year + '年' : yearOf(p.meaning)) : '');
+    c.innerHTML = '<span class="kan"></span><span class="yomi"></span>' + (mean ? '<span class="mean"></span>' : '') + (n > 0 ? '<b class="clr"></b>' : '');
     var kan = c.querySelector('.kan');
-    var lines = k === 'kotowaza' ? twoLines(p.title) : (k === 'rekishi' ? nameLines(p.title) : null);
+    var lines = k === 'kotowaza' ? twoLines(p.title) : (k === 'rekishi' ? nameLines(p.title) : (k === 'genso' ? splitLines(p.title, 4) : null));
     if (lines) {
       lines.forEach(function (ln, i) { if (i) kan.appendChild(doc.createElement('br')); kan.appendChild(doc.createTextNode(ln)); });
       kan.classList.toggle('two', lines.length === 2); kan.classList.toggle('three', lines.length > 2);
@@ -827,9 +840,10 @@
     } else { kan.textContent = p.title; if (k === 'eigo') kan.classList.toggle('long', String(p.title || '').length >= 6); }
     var yo = p.reading || '';
     if (yo && yo.replace(/\s/g, '') === String(p.title || '').replace(/\s/g, '')) yo = '';
-    setYomi(c.querySelector('.yomi'), yo, k === 'kotowaza');
+    setYomi(c.querySelector('.yomi'), yo, k === 'kotowaza' || k === 'genso');
     if (mean) c.querySelector('.mean').textContent = mean;
-    tap(c, function () { if (Date.now() - rowDragAt < 300) return; choosePreset(p); });
+    if (n > 0) { c.querySelector('.clr').textContent = '★' + n; c.setAttribute('aria-label', p.title + ' ' + n + 'かい クリア'); }
+    tap(c, function () { if (Date.now() - rowDragAt < 300) return; if (seriesMode()) putSlot(p.id); else choosePreset(p); });
     return c;
   }
   function renderCards() {
@@ -870,6 +884,7 @@
     grid.appendChild(wrap);
     // ランダム と えを よみこむ
     var tools = doc.createElement('div'); tools.className = 'mtools';
+    grid.classList.toggle('series', seriesMode()); // 連戦：えを よみこむ は 出さない（よみこんだ えは 1かい だけ）
     var rnd = doc.createElement('button');
     rnd.type = 'button'; rnd.tabIndex = -1; rnd.className = 'card tool random'; rnd.id = 'm-random';
     rnd.innerHTML = '<i class="ic dice">' + ICON.dice + '</i><span class="kan">ランダム</span>';
@@ -932,86 +947,110 @@
     }, { passive: false });
   }
   // ランダム：1かいの ときは 見本の中から 1つ えらび、カードを おしたときと おなじように すすむ（その種類の タブへ うつり、カードを 見えるところへ）。
-  // 3かい 以上の ときは えらんでいる 種類（タブ）から n かい ぶんを MapGen.pickSeries で えらび、1かいめの カードを えらぶ
+  // 3かい 以上の ときは 枠を ぜんぶ「おまかせ」に して すぐ スタート（第7期 4：えらんでいる 種類から 重ならない ランダム）
   function pickRandom() {
-    var list = allPresets(); if (!list.length || loading) return;
-    var p, n = roundsN();
-    if (n > 1) {
-      var ids = seriesIds(mapTab, n, null);
-      p = presetById(ids[0]); if (!p) return;
-      choosePreset(p, ids);
-    } else {
-      var cur = sel && sel.id, pool = list.filter(function (q) { return q.id !== cur; });
-      if (!pool.length) pool = list;
-      p = pool[Math.floor(Math.random() * pool.length)];
-    }
+    var list = allPresets(); if (!list.length || loading || loadingPlay) return;
+    if (seriesMode()) { resetSlots(false); renderPreview(); markCards(); depart(); return; }
+    var cur = sel && sel.id, pool = list.filter(function (q) { return q.id !== cur; });
+    if (!pool.length) pool = list;
+    var p = pool[Math.floor(Math.random() * pool.length)];
     showTab(kindOf(p), false);
     var r = curRow(), c = r && r.querySelector('.card[data-id="' + p.id + '"]');
     if (r && c) {
       var x = Math.max(0, c.offsetLeft - (r.clientWidth - c.offsetWidth) / 2);
       try { r.scrollTo({ left: x, behavior: 'smooth' }); } catch (e) { r.scrollLeft = x; }
     }
-    if (n <= 1) choosePreset(p);
+    choosePreset(p);
   }
   // 連戦の かいすう（1・3・5・10）。せっていに 保存して つぎも おなじ
   function roundsN() { return SERIES_NS.indexOf(settings.rounds) >= 0 ? settings.rounds : 1; }
-  // 連戦の 順番：kind の 見本から n こ（MapGen.pickSeries。足りなければ 重ねてよい）。first が あれば それを 1かいめにする
-  function seriesIds(kind, n, first) {
-    var ids = call('MapGen', 'pickSeries', kind, first ? n + 1 : n);
-    if (!ids || !ids.length) { // MapGen.pickSeries が 無いときの 控え（同じ きまり）
-      var pool = allPresets().filter(function (q) { return kind === 'all' || kindOf(q) === kind; }).map(function (q) { return q.id; });
-      ids = [];
-      while (pool.length && ids.length < n + 1) {
-        var a = pool.slice(); for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; }
-        ids = ids.concat(a);
-      }
-    }
-    ids = ids.slice();
-    if (first) { var at = ids.indexOf(first); if (at >= 0) ids.splice(at, 1); ids.unshift(first); }
-    return ids.slice(0, n);
+  // 連戦の 事前指定（第7期 4）：3かい 以上では 回数ぶんの 枠を ならべ、1つずつ 地図を きめる（null＝おまかせ）。
+  // よみこんだ え を えらんでいる ときは 1かい（枠は 出さない）
+  function seriesMode() { return roundsN() > 1 && !(sel && sel.id === 'file'); }
+  function resetSlots(keep) {
+    var n = roundsN(), old = keep ? slots : [];
+    slots = []; for (var i = 0; i < n; i++) slots.push(old[i] || null);
+    if (keep && sel && sel.id && sel.id !== 'file' && n > 1 && slots.indexOf(sel.id) < 0 && !slots[0]) slots[0] = sel.id;
+    slotAt = 0; for (var k = 0; k < n; k++) if (!slots[k]) { slotAt = k; break; }
+  }
+  // カードを おした：いまの 枠に 入れて、つぎの あいている 枠へ（なければ となりの 枠へ）
+  function putSlot(id) {
+    if (!seriesMode() || loadingPlay) return;
+    var n = slots.length; if (!n) return;
+    slots[slotAt] = id;
+    var nx = -1;
+    for (var d = 1; d < n; d++) { var q = (slotAt + d) % n; if (!slots[q]) { nx = q; break; } }
+    slotAt = nx >= 0 ? nx : Math.min(slotAt + 1, n - 1);
+    renderSlots(); markCards(); renderNav();
+  }
+  // 枠を おした：ちがう 枠なら その枠を えらぶ。いまの 枠を もう一度 おすと「おまかせ」に もどす
+  function tapSlot(i) {
+    if (i < 0 || i >= slots.length || loadingPlay) return;
+    if (i === slotAt && slots[i]) slots[i] = null; else slotAt = i;
+    renderSlots(); markCards();
   }
   function setRounds(n) {
     if (SERIES_NS.indexOf(n) < 0) return;
     settings.rounds = n; saveSettings();
-    if (n <= 1) pendingIds = null;
-    else if (pendingIds && pendingIds.length !== n && sel) pendingIds = seriesIds(kindOf(presetById(sel.id)), n, sel.id);
-    renderRounds(); updatePickHead();
+    if (sel && sel.id === 'file' && n > 1) { sel = null; } // よみこんだ えは 1かい だけ
+    resetSlots(true);
+    var g = els.cards; if (g) g.classList.toggle('series', seriesMode());
+    renderRounds(); renderPreview(); markCards(); navKey = ''; renderNav(); updatePickHead();
   }
   function renderRounds() {
     var bs = els.preview.querySelectorAll('.rounds button');
     for (var i = 0; i < bs.length; i++) { var on = +bs[i].getAttribute('data-n') === roundsN(); bs[i].classList.toggle('on', on); bs[i].setAttribute('aria-pressed', on ? 'true' : 'false'); }
   }
-  // 見出し：3かい 以上の ときは「よじじゅくごから 5かい あそぶよ」（えらんだ カードの 種類。まだなら タブの 種類）
+  // 見出し：3かい 以上の ときは「3かい ぶんの ちずを えらんでね」
   function updatePickHead() {
     if (state !== 'setting' || sub !== 'pick') return;
     var n = roundsN(), t = pickHead || HEADS.pick;
-    if (n > 1) {
-      var k = (sel && sel.id && sel.id !== 'file') ? kindOf(presetById(sel.id)) : mapTab;
-      t = (sel && sel.id === 'file') ? 'よみこんだ えで 1かい あそぶよ' : kindName(k) + 'から ' + n + 'かい あそぶよ';
-    }
+    if (n > 1) t = n + 'かい ぶんの ちずを えらんでね';
     els.sethead.textContent = t;
     els.sethead.classList.toggle('series', n > 1);
   }
   function markCards() {
-    var list = els.cards.querySelectorAll('.card');
-    for (var i = 0; i < list.length; i++) list[i].classList.toggle('on', !!(sel && sel.id === list[i].getAttribute('data-id')));
+    var list = els.cards.querySelectorAll('.card'), ser = seriesMode();
+    for (var i = 0; i < list.length; i++) {
+      var id = list[i].getAttribute('data-id');
+      list[i].classList.toggle('on', ser ? (!!id && slots.indexOf(id) >= 0) : !!(sel && sel.id === id));
+    }
   }
-  // 右の 箱：いちばん上に「なんかい あそぶ？」（1・3・5・10かい）、その下に えらんだ ちず
+  // 右の 箱：いちばん上に「なんかい あそぶ？」（1・3・5・10かい）、その下に えらんだ ちず（1かい）か 枠（3かい 以上）
   function roundsHTML() {
     return '<div class="rounds"><span class="rl">なんかい あそぶ？</span><div class="rg">' +
       SERIES_NS.map(function (n) { return '<button type="button" tabindex="-1" data-n="' + n + '">' + n + 'かい</button>'; }).join('') + '</div></div>';
   }
+  // 枠：ばんごう・ことば（おまかせ は さいころ）。いまの 枠は オレンジの 輪
+  function renderSlots() {
+    var box = els.preview.querySelector('.slots'); if (!box) return;
+    box.innerHTML = '';
+    box.className = 'slots c' + (slots.length > 5 ? 2 : 1) + ' n' + slots.length;
+    slots.forEach(function (id, i) {
+      var b = doc.createElement('button'), p = id ? presetById(id) : null;
+      b.type = 'button'; b.tabIndex = -1; b.className = 'slot' + (i === slotAt ? ' at' : '') + (p ? ' fill' : ' omakase');
+      b.setAttribute('data-si', i);
+      b.innerHTML = '<b></b>' + (p ? '' : '<i class="sd">' + ICON.dice + '</i>') + '<span></span>';
+      b.querySelector('b').textContent = i + 1;
+      b.querySelector('span').textContent = p ? String(p.title || '').replace(/\s+/g, '') : 'おまかせ';
+      b.setAttribute('aria-label', (i + 1) + 'かいめ ' + (p ? p.title : 'おまかせ'));
+      tap(b, function () { tapSlot(i); });
+      box.appendChild(b);
+    });
+  }
   function renderPreview(msg) {
-    var p = els.preview, h = '';
-    if (loading) h = '<div class="spin"></div><div class="hint">つくっているよ…</div>';
+    var p = els.preview, h = '', ser = seriesMode() && !msg;
+    if (ser) h = '<div class="slots"></div>';
+    else if (loading) h = '<div class="spin"></div><div class="hint">つくっているよ…</div>';
     else if (msg) h = '<div class="hint">' + msg + '</div>';
     else if (sel && sel.map) h = (sel.map.picture && sel.id === 'file' ? '<img class="mapimg" alt="">' : '') + // 見本は カードに 字が あるので 絵は よみこんだ ときだけ
        '<div class="pt"></div><div class="py"></div><div class="pm"></div>';
     else h = '<div class="hint">すきな ちずを<br>えらんでね</div>';
-    p.innerHTML = roundsHTML() + '<div class="pinfo">' + h + '</div>';
+    p.innerHTML = roundsHTML() + '<div class="pinfo' + (ser ? ' ser' : '') + '">' + h + '</div>';
     var rb = p.querySelectorAll('.rounds button');
     for (var ri = 0; ri < rb.length; ri++) (function (b) { tap(b, function () { setRounds(+b.getAttribute('data-n')); }); })(rb[ri]);
     renderRounds();
+    if (ser) { renderSlots(); return; }
     if (!loading && sel && sel.map && !msg) {
       var img = p.querySelector('img.mapimg'); if (img) img.src = sel.map.picture;
       var pt = p.querySelector('.pt'), ttl = sel.map.title || '';
@@ -1038,9 +1077,9 @@
     if (m) { var p = presetById(id); m.presetId = id; if (!m.meaning && p && p.meaning) m.meaning = p.meaning; }
     return m;
   }
-  function choosePreset(p, ids) {
-    if (loading) return;
-    loading = true; sel = null; pendingIds = ids || null; markCards(); renderPreview(); renderNav();
+  function choosePreset(p) {
+    if (loading || loadingPlay) return;
+    loading = true; sel = null; markCards(); renderPreview(); renderNav();
     setTimeout(function () {
       var m = buildPreset(p.id);
       loading = false;
@@ -1049,8 +1088,8 @@
     }, 40);
   }
   function chooseFile(file) {
-    if (loading) return;
-    loading = true; sel = null; pendingIds = null; markCards(); renderPreview(); renderNav();
+    if (loading || loadingPlay) return;
+    loading = true; sel = null; markCards(); renderPreview(); renderNav();
     var pr = call('MapGen', 'fromFile', file, { treasureCount: treasureCount(), binary: !!settings.binary });
     function done(m) {
       loading = false;
@@ -1061,20 +1100,73 @@
   }
 
   /* ===== U12. 出発（連戦は ここで 順番を きめる。通信は ホストが {t:'series', ids, n} を 送る） ===== */
-  function depart() {
-    if (!sel || !sel.map) return;
-    if (opp === 'net' && !netConnected) return;
-    var n = sel.id === 'file' ? 1 : roundsN(); // よみこんだ えは 1かい
-    series = null;
-    if (n > 1) {
-      var kind = kindOf(presetById(sel.id)) || mapTab;
-      var ids = (pendingIds && pendingIds[0] === sel.id && pendingIds.length === n) ? pendingIds.slice() : seriesIds(kind, n, sel.id);
-      series = { n: ids.length, ids: ids, i: 0, rounds: [], kind: kind };
-      if (opp === 'net') call('Net', 'send', { t: 'series', ids: ids, n: ids.length });
+  // 連戦の おまかせ：kind の 見本から n こ（MapGen.pickSeries。足りなければ 重ねてよい）
+  function seriesIds(kind, n) {
+    var ids = call('MapGen', 'pickSeries', kind, n);
+    if (!ids || !ids.length) { // MapGen.pickSeries が 無いときの 控え（同じ きまり）
+      var pool = allPresets().filter(function (q) { return kind === 'all' || kindOf(q) === kind; }).map(function (q) { return q.id; });
+      ids = [];
+      while (pool.length && ids.length < n) {
+        var a = pool.slice(); for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; }
+        ids = ids.concat(a);
+      }
     }
-    pendingIds = null;
-    launch(sel.map, 0);
+    return ids.slice(0, n);
   }
+  // 枠の 順番を きめる：えらんだ 枠は そのまま、おまかせは いま えらんでいる 種類（タブ）から、えらんだ ものと 重ならない ランダム
+  function slotIds() {
+    var n = slots.length, chosen = slots.filter(Boolean), pool = seriesIds(mapTab, n + chosen.length).filter(function (id) { return chosen.indexOf(id) < 0; });
+    var used = {}, out = [];
+    for (var i = 0; i < n; i++) {
+      var id = slots[i];
+      if (!id) {
+        while (pool.length && used[pool[0]]) pool.shift();
+        id = pool.shift() || (seriesIds(mapTab, 1)[0]) || chosen[0] || null;
+      }
+      if (id) { out.push(id); used[id] = true; }
+    }
+    return out;
+  }
+  function depart() {
+    if (loadingPlay || loading) return;
+    if (opp === 'net' && !netConnected) return;
+    series = null;
+    if (seriesMode()) {
+      var ids = slotIds(); if (!ids.length) return;
+      series = { n: ids.length, ids: ids, i: 0, rounds: [], kind: mapTab };
+      if (opp === 'net') call('Net', 'send', { t: 'series', ids: ids, n: ids.length });
+      loadAndLaunch(ids[0], null, 0);
+      return;
+    }
+    if (!sel || !sel.map) return;
+    loadAndLaunch(sel.id, sel.map, 0);
+  }
+  // ロード画面（第7期 5c）：地図を つくっている 間、学習の 文字（文字・よみ・意味）を まん中に 大きく 出す。
+  // すぐ できても 1.2秒は 見せる（ぱっと 出て 消える 点滅のような 見え方に しない）
+  var LOAD_MIN = 1200;
+  function loadAndLaunch(id, built, si) {
+    var tok = ++loadTok, t0 = Date.now(), from = state;
+    var p = id && id !== 'file' ? presetById(id) : null, info0 = built || p || {};
+    loadingPlay = true;
+    var hasText = fillLearn($('load-learn'), info0);
+    doc.body.classList.add('loadingplay');
+    doc.body.classList.toggle('loadnotext', !hasText);
+    fitLearn($('load-learn'));
+    renderNav();
+    setTimeout(function () {
+      if (tok !== loadTok) return;
+      var m = built || buildPreset(id);
+      (function fire() {
+        if (tok !== loadTok) return;
+        if (modalOpen || Date.now() - t0 < LOAD_MIN) { setTimeout(fire, 120); return; }
+        loadingPlay = false; doc.body.classList.remove('loadingplay', 'loadnotext');
+        if (state !== from) return;
+        if (!m) { if (series && si > 0) { series.n = si; showTotal(); } else { renderPreview('うまく つくれなかったよ'); renderNav(); } return; }
+        launch(m, si);
+      })();
+    }, 40);
+  }
+  function cancelLoad() { loadTok++; if (loadingPlay) { loadingPlay = false; doc.body.classList.remove('loadingplay', 'loadnotext'); } }
   // 1かいぶんを はじめる（相手・色・さがしかた・スピードは せっていから。通信は 地図を 送る）
   function launch(m, si) {
     var pals = [settings.palette, cpuPalette(settings.palette)];
@@ -1082,30 +1174,84 @@
       if (!netConnected) return false;
       var enc = call('MapGen', 'encode', m);
       pals = [settings.palette, remotePal == null ? cpuPalette(settings.palette) : remotePal];
-      // スピードは ホストの設定を 地図と いっしょに送り、両方が 同じ速さで あそぶ（曲は それぞれの設定）。意味と 連戦の 回（si）も そえる
-      call('Net', 'send', { t: 'map', map: enc, mode: gameMode, pals: pals, search: settings.search, speed: settings.speed, meaning: m.meaning || mapMeaning({ map: m }) || '', si: si | 0 });
+      // スピードは ホストの設定を 地図と いっしょに送り、両方が 同じ速さで あそぶ（曲は それぞれの設定）。意味・見本の id（クリア回数）・連戦の 回（si）も そえる
+      call('Net', 'send', { t: 'map', map: enc, mode: gameMode, pals: pals, search: settings.search, speed: settings.speed, meaning: m.meaning || mapMeaning({ map: m }) || '', pid: m.presetId || '', si: si | 0 });
       startGame(m, 0, true, null, pals, settings.search, settings.speed);
     } else if (opp === 'cpu') startGame(m, 0, false, { level: settings.level }, pals, settings.search, settings.speed);
     else startGame(m, 0, false, null, pals, settings.search, settings.speed);
     return true;
   }
-  // つぎへ（2/5）：つぎの 見本の 地図を つくって カウントダウンから
+  // つぎへ（2/5）：つぎの 見本の 地図を つくって（ロード画面）カウントダウンから
   var nextBusy = false;
   function nextRound() {
-    if (!series || nextBusy || series.i >= series.n - 1) return;
+    if (!series || nextBusy || loadingPlay || series.i >= series.n - 1) return;
     if (opp === 'net' && !netConnected) { series.n = series.rounds.length; showTotal(); return; } // ともだちが いなくなった
-    nextBusy = true;
-    setTimeout(function () {
-      nextBusy = false;
-      if (!series || state !== 'ending') return;
-      series.i++;
-      var m = buildPreset(series.ids[series.i]);
-      if (!m) { series.n = series.i; showTotal(); return; }
-      launch(m, series.i);
-    }, 30);
+    series.i++;
+    loadAndLaunch(series.ids[series.i], null, series.i);
   }
   function showTotal() { if (series) go('total'); }
-  function endSeries() { series = null; pendingIds = null; queuedMap = null; clearTimeout(queueTimer); nextBusy = false; }
+  function endSeries() { series = null; slots = []; slotAt = 0; queuedMap = null; clearTimeout(queueTimer); nextBusy = false; cancelLoad(); }
+
+  /* ===== U12b. 学習の 文字（文字・よみ・意味）：上の 欄・ロード画面・カウントダウン・結果で つかう ===== */
+  // 意味を 2行に：文の 区切り（。！？）→ 読点（、）→ 空白 の 順に、まん中に 近い ところで わける。短ければ 1行
+  function meaningLines(t, max) {
+    t = String(t || '').trim(); max = max || 20;
+    if (t.length <= max) return [t];
+    var best = -1, bs = 1e9, half = t.length / 2;
+    for (var i = 1; i < t.length; i++) {
+      var ch = t.charAt(i - 1), r = /[。！？!?]/.test(ch) ? 0 : (/[、，,]/.test(ch) ? 1 : (/\s/.test(t.charAt(i)) ? 2 : -1));
+      if (r < 0) continue;
+      var sc = Math.abs(i - half) + r * 4;
+      if (sc < bs) { bs = sc; best = i; }
+    }
+    if (best < 0) { // 区切りが ない：ひらがなの あと（漢字・カタカナの 前）で
+      for (var k = Math.floor(half), d = 0; d < half - 1; d++) {
+        var a = k + d, b = k - d;
+        if (/[ぁ-ん]/.test(t.charAt(a - 1)) && /[^ぁ-んー、。]/.test(t.charAt(a))) { best = a; break; }
+        if (b > 1 && /[ぁ-ん]/.test(t.charAt(b - 1)) && /[^ぁ-んー、。]/.test(t.charAt(b))) { best = b; break; }
+      }
+      if (best < 0) best = Math.ceil(half);
+    }
+    return [t.slice(0, best).trim(), t.slice(best).trim()].filter(Boolean);
+  }
+  function setLines(el, lines) {
+    el.textContent = '';
+    lines.forEach(function (ln, i) { if (i) el.appendChild(doc.createElement('br')); var s2 = doc.createElement('span'); s2.textContent = ln; el.appendChild(s2); });
+  }
+  // m：地図か 見本（title・reading・meaning・kind）。文字を 入れる。意味が 無い（よみこんだ え）ときは false
+  function learnOf(m) {
+    m = m || {};
+    var p = m.presetId ? presetById(m.presetId) : (m.id ? presetById(m.id) : null);
+    var title = String(m.title || (p && p.title) || ''), reading = String(m.reading || (p && p.reading) || ''), meaning = String(m.meaning || (p && p.meaning) || '');
+    if (reading.replace(/\s/g, '') === title.replace(/\s/g, '')) reading = '';
+    return { title: title, reading: reading, meaning: meaning, kind: (p && kindOf(p)) || m.kind || '' };
+  }
+  function fillLearn(el, m) {
+    if (!el) return false;
+    var L = learnOf(m);
+    el.innerHTML = '<div class="lc-t"></div><div class="lc-y"></div><div class="lc-m"></div>';
+    var t = el.querySelector('.lc-t'), tl = L.title.replace(/\s+/g, '').length > 7 ? splitLines(L.title, 7) : [L.title.replace(/\s+/g, ' ')];
+    setLines(t, tl);
+    el.querySelector('.lc-y').textContent = L.reading;
+    setLines(el.querySelector('.lc-m'), L.meaning ? meaningLines(L.meaning, 18) : []);
+    el.setAttribute('data-kind', L.kind);
+    el.classList.toggle('nomean', !L.meaning);
+    return !!L.meaning;
+  }
+  // 大きな 学習の 文字：行が はばに おさまるよう 字を 小さくする（下限 はじめの 55%）
+  function fitLearn(el) {
+    if (!el || !el.clientWidth) return;
+    ['.lc-t', '.lc-y', '.lc-m'].forEach(function (q) {
+      var e = el.querySelector(q); if (!e) return;
+      e.style.fontSize = '';
+      var fs = parseFloat(getComputedStyle(e).fontSize), f0 = fs, avail = el.clientWidth - parseFloat(getComputedStyle(el).paddingLeft) - parseFloat(getComputedStyle(el).paddingRight);
+      var widest = function () { var w = 0, sp = e.querySelectorAll('span'); if (!sp.length) return e.scrollWidth; for (var i = 0; i < sp.length; i++) w = Math.max(w, sp[i].offsetWidth); return w; };
+      var lo = Math.max(f0 * 0.55, unitPx() * 3.4); // 字は 3.4cqmin より 小さく しない
+      e.classList.remove('wrap');
+      for (var n = 0; n < 20 && widest() > avail + 0.5 && fs > lo; n++) { fs = Math.max(lo, fs * 0.94); e.style.fontSize = fs.toFixed(2) + 'px'; }
+      if (widest() > avail + 0.5) e.classList.add('wrap'); // それでも 入らなければ 折りかえす
+    });
+  }
 
   /* ===== U13. 通信：へや（つくる・はいる） ===== */
   function rand4() { return ('0000' + Math.floor(Math.random() * 10000)).slice(-4); }
@@ -1241,6 +1387,7 @@
     try { m = call('MapGen', 'decode', d.map); } catch (e) { m = null; }
     if (!m) { if (state === 'setting') failNet('ちずが うけとれなかったよ'); return; }
     if (d.meaning && !m.meaning) m.meaning = String(d.meaning);
+    if (d.pid && !m.presetId && presetById(String(d.pid))) m.presetId = String(d.pid); // クリア回数を 数える 見本の id
     if (series && typeof d.si === 'number') series.i = clamp(d.si | 0, 0, series.n - 1);
     netTok++; setMode(d.mode === 'count' ? 'count' : 'race'); opp = 'net';
     var pals = (d.pals && d.pals.length === 2) ? [clamp(d.pals[0] | 0, 0, 9), settings.palette] : [remotePal == null ? 0 : remotePal, settings.palette];
@@ -1277,21 +1424,22 @@
     hideNotice(); clearOno();
     var players = pals.map(function (n) { return { palette: n, color: pal(n).body }; });
     curSpeed = SPEEDS.indexOf(speed) >= 0 ? speed : 'normal';
-    call('World', 'load', m, { myIndex: idx, players: players, net: netOn, isHost: !netOn || idx === 0, cpu: cpu || null, mode: gameMode, search: search || 'light', speed: curSpeed });
+    // 視点：開始演出の あとは みわたし（第7期 6c。学習の 文字が 見やすい）
+    camMode = miwaCam();
+    call('World', 'load', m, { myIndex: idx, players: players, net: netOn, isHost: !netOn || idx === 0, cpu: cpu || null, mode: gameMode, search: search || 'light', speed: curSpeed, cam: camMode });
     call('World', 'resetPitch');
     var tinfo = call('World', 'treasureInfo'); if (tinfo && tinfo.total) totalTreasure = tinfo.total;
-    // 上の帯：「ことば（よみ）：いみ」。意味の ない 地図（よみこんだ え）は 帯を 出さない
-    var mm = mapMeaning(sel && sel.map === m ? sel : { map: m, id: m.presetId });
-    els.bdT.textContent = m.title || '';
-    els.bdY.textContent = (m.reading && m.reading.replace(/\s/g, '') !== String(m.title || '').replace(/\s/g, '')) ? '（' + m.reading + '）' : '';
-    els.bdM.textContent = mm || '';
-    doc.body.classList.toggle('noband', !mm);
+    // 上の 学習の 欄（第7期 5b）：左上＝文字、左下＝よみ、右＝意味（2行まで）。意味の ない 地図（よみこんだ え）は 出さない
+    fillBand(m);
+    // カウントダウンの 前後：学習の 文字を まん中に 大きく（第7期 5c）
+    var hasL = fillLearn($('play-learn'), m);
+    doc.body.classList.toggle('prestart', hasL);
     if (els.sOpName) els.sOpName.textContent = opp === 'cpu' ? 'コンピューター' : 'あいて'; // 宣言・結果と おなじ よびかた
-    camMode = chaseCam(); updateCam();
+    updateCam();
     doc.body.classList.add('camtop');
     go('play');
-    fitBand();
-    call('World', 'setCamera', camMode);
+    fitBand(); fitLearn($('play-learn'));
+    // 視点は load の cam で わたす（ここで setCamera を よぶと 開始演出が とぎれる）
     updateSafeArea(true);
     call('World', 'start');
     call('World', 'freeze', true); // World は読み込み直後 止まっている。念のため
@@ -1329,21 +1477,38 @@
   // GO!：World を動かし、時間を始める。曲は タイトルから ながれている せっていの曲（同じ名前なら Sfx が つづける）
   function beginRun() {
     phase = 'run';
-    doc.body.classList.remove('frozen');
+    doc.body.classList.remove('frozen', 'prestart');
     call('World', 'go');
     call('Sfx', 'bgm', curTrack()); // 設定で えらんだ曲（通信でも それぞれの設定）
   }
   function stopGame() {
     if (running) { running = false; call('World', 'stop'); }
   }
-  // 上の帯の 字：4.2cqmin から、2行に おさまらなければ 3.6cqmin まで 小さくする（それでも 長ければ 2行目の おわりを …）
+  function fillBand(m) {
+    var L = learnOf(m), mm = L.meaning || mapMeaning(sel && sel.map === m ? sel : { map: m, id: m.presetId });
+    els.bdT.textContent = L.title;
+    els.bdY.textContent = L.reading;
+    setLines(els.bdM, mm ? meaningLines(mm, 16) : []);
+    doc.body.classList.toggle('noband', !mm);
+  }
+  // 上の 学習の 欄の 字：文字は 左の 列（はばの 42% まで）に、意味は 右に 2行で おさまるよう 小さくする（はみ出さない）
   function fitBand() {
-    var p = els.band && els.band.querySelector('.bd-in'); if (!p || !p.clientHeight) return;
-    var fs = 4.2;
-    p.style.fontSize = '';
-    // 行の数は 行の 高さで わる（-webkit-line-clamp で 切れる前の 高さ：scrollHeight）
-    var lines = function () { return p.scrollHeight / (parseFloat(getComputedStyle(p).lineHeight) || 1); };
-    while (fs > 3.6 && lines() > 2.05) { fs = Math.max(3.6, fs - 0.2); p.style.fontSize = fs.toFixed(1) + 'cqmin'; }
+    var b = els.band; if (!b || !b.clientWidth || doc.body.classList.contains('noband')) return;
+    [els.bdT, els.bdY, els.bdM].forEach(function (e) { e.style.fontSize = ''; });
+    var maxL = b.clientWidth * 0.42, tfs = 5.2, yfs = 3.4, mfs = 3.6, m = els.bdM;
+    var set = function (e, v) { e.style.fontSize = v.toFixed(1) + 'cqmin'; };
+    while (tfs > 3.6 && els.bdT.scrollWidth > maxL) { tfs = Math.max(3.6, tfs - 0.2); set(els.bdT, tfs); }
+    var wide = function () { var w = 0, sp = m.querySelectorAll('span'); for (var i = 0; i < sp.length; i++) w = Math.max(w, sp[i].offsetWidth); return w; };
+    var over = function () { return wide() > m.clientWidth + 0.5 || m.scrollHeight > m.clientHeight + 1; };
+    m.classList.remove('wrap');
+    // 意味が 2行に 入らないときは：意味を 3.4cqmin まで → 文字（左上）を 3.6cqmin まで 小さく して 右の はばを ひろげる
+    for (var n = 0; n < 40 && over(); n++) {
+      if (mfs > 3.4) { mfs = Math.max(3.4, mfs - 0.1); set(m, mfs); }
+      else if (tfs > 3.6) { tfs = Math.max(3.6, tfs - 0.2); set(els.bdT, tfs); }
+      else break;
+    }
+    if (wide() > m.clientWidth + 0.5) m.classList.add('wrap'); // それでも 入らなければ ことばの 切れ目で 折りかえす
+    void yfs;
   }
   // そら視点で 地図が ボタンに かくれないよう、ボタンの ない 四角を World に 知らせる（第6期 3c）。
   // 値は 3D の 絵（canvas）に 対する 割合 0〜1：left＝左の列（ソナー・すすむ）、right＝右の列（ホーム・タイム・視点・ドリルの ボタン）、
@@ -1458,7 +1623,6 @@
       el.style.fontSize = '';
       var card = els.ann.querySelector('.ann-card'), cs = getComputedStyle(card);
       var avail = card.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-      if (el === els.annWho) avail -= els.annGem.offsetWidth + parseFloat(getComputedStyle(el.parentNode).columnGap || 0);
       var r = doc.createRange(); r.selectNodeContents(el);
       var k = card.getBoundingClientRect().width / (card.offsetWidth || 1) || 1; // 出てくる途中の 拡大・縮小を のぞく
       var w = r.getBoundingClientRect().width / k, fs = parseFloat(getComputedStyle(el).fontSize);
@@ -1730,6 +1894,8 @@
       teamHTML = figure(myPal, '', '', true);
       peds = ['きみ'];
     }
+    // コレクションカード：地図が さいごまで おわった（時間切れ・ぜんぶ 見つけた）ので その 見本の クリア回数を +1（よみこんだ えは 数えない。ホームで やめたときは ここへ 来ない）
+    if (!m.clearCounted && m.presetId && !(sel && sel.id === 'file' && sel.map === m)) { m.clearCounted = true; addClear(m.presetId); }
     // 連戦：この回の けっかを おぼえる（ごうけいで「〜かい」に する）
     if (series && !series.rounds[series.i]) {
       var cs = kind === 'count' ? (r.scores || scores) : null;
@@ -1756,6 +1922,10 @@
     els.endYomi.textContent = (m.reading && m.reading !== m.title) ? m.reading : '';
     els.endTitle.parentNode.style.display = m.title ? '' : 'none';
     if (m.picture) { showEndPic(m.picture); els.endPic.style.display = ''; } else els.endPic.style.display = 'none';
+    // 学習の 文字（第7期 5c）：右の 列に 大きく（文字・よみ・意味）。意味の ない 地図は いままでの 名前の 札
+    var hasL = fillLearn($('end-learn'), m);
+    els.ending.classList.toggle('haslearn', hasL);
+    if (hasL) { showEndPic.big = false; }
     // 紙ふぶき（ゆっくり）。へいわの しょうりは 全員の色で
     var c = els.confetti; c.innerHTML = '';
     var cols = res === 'same' ? [pal(myPal).body, pal(oppPal).body, '#ffd54f', '#ef6c8f', '#ffffff'] : ['#ff9800', '#2a9fd4', '#ffd54f', '#3dbb85', '#ef6c8f', '#ffffff'];
@@ -1768,7 +1938,7 @@
       sp.style.animationDelay = (-Math.random() * 8) + 's';
       c.appendChild(sp);
     }
-    fitEnding();
+    fitEnding(); fitLearn($('end-learn'));
     call('Sfx', 'engine', 'idle', 0);
     call('Sfx', 'jingle', jingle);
   }
@@ -1885,7 +2055,7 @@
     if (modalOpen) return;
     if (state === 'boot') return; // Boot から先へ進むのは「タップしてスタート」の click だけ
     modalKind = kind === 'reset' ? 'reset' : (state === 'title' ? 'quit' : 'back');
-    var t = { reset: 'きろくを ぜんぶ けしますか？', quit: 'しゅうりょうしますか？', back: 'タイトルへもどりますか？' }[modalKind];
+    var t = { reset: 'きろくと カードの ★を けしますか？', quit: 'しゅうりょうしますか？', back: 'タイトルへもどりますか？' }[modalKind];
     $('m-title').textContent = t;
     $('m-no-t').textContent = modalKind === 'reset' ? 'やめる' : 'いいえ';
     $('m-yes-t').textContent = modalKind === 'reset' ? 'けす' : 'はい';
@@ -1945,7 +2115,7 @@
     sel = null; loading = false; gameMode = 'solo'; opp = ''; netRole = ''; code = ''; remotePal = null; map = null; // 選択状態
     modalOpen = false; isPaused = false; els.modal.classList.remove('on');
     remotePaused = false; sentPause = false; if (els.waitnote) els.waitnote.classList.remove('on');
-    doc.body.classList.remove('counting', 'announcing', 'frozen', 'endwait', 'camtop', 'paused', 'noband');
+    doc.body.classList.remove('counting', 'announcing', 'frozen', 'endwait', 'camtop', 'paused', 'noband', 'prestart', 'loadingplay', 'loadnotext');
     endSeries();                                                      // 連戦
     doc.body.setAttribute('data-mode', 'solo');
     hideNotice(); hideTip(); clearOno(); renderHud(); updateTimer(true);
@@ -1954,7 +2124,7 @@
   }
 
   /* ===== U22. キーボード（PC での確認用。Boot はキーでは進まない） ===== */
-  var KEYS = { ArrowUp: 'fwd', w: 'fwd', W: 'fwd', ArrowLeft: 'left', a: 'left', A: 'left', ArrowRight: 'right', d: 'right', D: 'right',
+  var KEYS = { ArrowUp: 'fwd', w: 'fwd', W: 'fwd', ArrowDown: 'back', s: 'back', S: 'back', ArrowLeft: 'left', a: 'left', A: 'left', ArrowRight: 'right', d: 'right', D: 'right',
     ' ': 'jumpDrill', z: 'drillAttack', Z: 'drillAttack', x: 'jumpDrill', X: 'jumpDrill' };
   function onKeyDown(e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -2020,14 +2190,16 @@
     window.addEventListener('blur', releaseAll);
     window.addEventListener('resize', function () {
       if (state === 'setting' && sub === 'pick') rowEdges();
-      if (state === 'play') { fitBand(); updateSafeArea(); setTimeout(function () { updateSafeArea(); }, 250); } // 画面の 大きさ・向きが かわった（スマホを まわした など）
+      if (state === 'ending') fitLearn($('end-learn'));
+      if (doc.body.classList.contains('loadingplay')) fitLearn($('load-learn'));
+      if (state === 'play') { fitBand(); fitLearn($('play-learn')); updateSafeArea(); setTimeout(function () { updateSafeArea(); }, 250); } // 画面の 大きさ・向きが かわった（スマホを まわした など）
     });
     if (window.matchMedia) {
       var mq = window.matchMedia('(orientation: portrait)');
       if (mq.addEventListener) mq.addEventListener('change', applyPause); else if (mq.addListener) mq.addListener(applyPause);
     }
 
-    settings = loadSettings(); record = loadRecord();
+    settings = loadSettings(); record = loadRecord(); clears = loadClears();
     buildLogos(); buildIsles(); buildTitleArt();
     buildKeypad();
     var icos = doc.querySelectorAll('[data-ico]');
@@ -2104,11 +2276,14 @@
     resetGame: function () { resetGame(); },
     get state() { return state; },
     // 確認用の手がかり（ゲームの進行には使わない）
-    _info: function () { return { mode: gameMode, opp: opp, level: curLevel, phase: phase, left: timeLeft, elapsed: elapsed, raceTime: raceTime, scores: scores.slice(), total: totalTreasure, ended: ended, paused: isPaused, remotePaused: remotePaused, cdT: cdT, ann: ann ? { idx: ann.idx, ti: ann.ti, t: ann.t } : null, owners: JSON.parse(JSON.stringify(owners)), myPal: myPal, oppPal: oppPal, netRole: netRole, netOn: netOn, settings: JSON.parse(JSON.stringify(settings)), camMode: camMode, speed: curSpeed, series: series ? JSON.parse(JSON.stringify(series)) : null, safe: lastSafe, rounds: roundsN(), sw: sw ? { id: sw.id, axis: sw.axis } : null, glow: gemGlowK(window.performance ? performance.now() : 0) }; },
+    _info: function () { return { mode: gameMode, opp: opp, level: curLevel, phase: phase, left: timeLeft, elapsed: elapsed, raceTime: raceTime, scores: scores.slice(), total: totalTreasure, ended: ended, paused: isPaused, remotePaused: remotePaused, cdT: cdT, ann: ann ? { idx: ann.idx, ti: ann.ti, t: ann.t } : null, owners: JSON.parse(JSON.stringify(owners)), myPal: myPal, oppPal: oppPal, netRole: netRole, netOn: netOn, settings: JSON.parse(JSON.stringify(settings)), camMode: camMode, speed: curSpeed, series: series ? JSON.parse(JSON.stringify(series)) : null, slots: slots.slice(), slotAt: slotAt, clears: JSON.parse(JSON.stringify(clears)), loadingPlay: loadingPlay, safe: lastSafe, rounds: roundsN(), sw: sw ? { id: sw.id, axis: sw.axis } : null, glow: gemGlowK(window.performance ? performance.now() : 0) }; },
     _setTime: function (sec) { timeLeft = Math.max(0, +sec || 0); shownSec = -1; updateTimer(true); },
     _gemHit: function (idx, ti) { onGemHit(idx, ti); },
     _onomato: function (k) { onOnomato(k); },
-    _finish: function () { endCount(false); }
+    _finish: function () { endCount(false); },
+    // 確認用：上の 学習の 欄に 見本（id か {title,reading,meaning}）を 入れて 字を あわせる（プレイ中だけ）
+    _band: function (m) { if (typeof m === 'string') m = presetById(m) || {}; fillBand(m); fitBand(); return { t: els.bdT.style.fontSize, m: els.bdM.style.fontSize }; },
+    _learnLines: function (t) { return meaningLines(t, 16); }
   };
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', init); else init();

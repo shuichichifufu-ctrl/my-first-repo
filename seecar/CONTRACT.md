@@ -283,3 +283,9 @@ Net.isHost; Net.connected
 - **World**：`CAMERAS=['おいかけ','みわたし','そら']`（0〜2）、め は削除。おいかけは移動・掘る間ずっと真うしろ（atkK 削除、回りこみは 0.2 秒で戻る）。ジャンプドリル：まずジャンプと同じ高さへ跳び、すすむ（か走っている）なら前へ約2マス。着地まで押せば掘る、離せば掘らずに着地。CPU のジャンプも短押しのジャンプドリル。`setSafeArea({left,right,top,bottom})`（0〜0.45）で そら・開始演出の地図を残りの四角に収める。
 - **MapGen**：kind は `yoji|kotowaza|eigo|rekishi`（19/14/12/15、illust 削除）。全見本に meaning。れきしは地図に かな＋年号。`pickSeries(kind,n,rnd?)`、`KINDS`。宝石は「高さ2以上のすべてのマス」から一様にランダム（宝石どうし3マス以上、スタートから離す、1つのモードの道のりをそろえる）。床に置く `opts.gemPool:'all'` もあるが World 側が未対応。
 - **UI**：設定 `v:11`（v<11 は bgm を wakuwaku に）、`rounds`（1/3/5/10）を保存。連戦は状態 `total` で合計（〜かい）。通信は `{t:'series',ids,n}`、`map` に `si` と `meaning` を足す。プレイ上部に意味の帯、タイムはホームの下、ジャンプボタン削除（スペースキーもジャンプドリル）、すすむ 90%、そら用に setSafeArea を呼ぶ。
+
+## 第7期の追加（v12.0、SPEC7.md）
+
+- **MapGen**：`JUMP_UP=10`。kind は `yoji|kotowaza|eigo|rekishi|genso`（50/50/12/50/1）。PRESETS の配列順＝表示順（五十音・年号）。rekishi に `year`。周期表 `id:'genso-shuki'`、`map.theme='cyber'`。
+- **World**：`JUMP_UP=10`（高さ10の段に上れる、CPU も）。`press('back')` でバック。`load(map,{...,cam:n})` で開始後の視点（既定 1＝みわたし）。`map.theme==='cyber'` で空・霧・光をサイバー色。
+- **UI**：設定 `v:12`（v<12 は speed を normal に）。localStorage `pixy_clear_records={id:回数}`（地図が最後まで終わったら +1、絵の読み込みは数えない）でカードの色が10回ごとに変わる。連戦は回数分の枠を先に選ぶ（おまかせ可）。すすむボタンを上30%もどる／下70%すすむに分割。上の欄は 左上=文字・左下=よみ・右=意味。ロード画面と結果画面の真ん中に学習の文字。設定ボタンの字のはみ出しなし。シーカーの絵はキャタピラが手前。ゲットの宝石は約2倍で吹き出しより手前。
