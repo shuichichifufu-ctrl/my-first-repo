@@ -310,6 +310,18 @@ body.notime .pool:not(.ro) .card .when{display:none}
  .h1{font-size:36px}
  .node .nm{font-size:26px}
 }
+
+/* v1.2：ドラッグで うごかす */
+.pool:not(.ro) .card{touch-action:none;cursor:grab}
+.pic img{-webkit-user-drag:none;user-drag:none;pointer-events:none}
+body.notime .card.drag .when,body.notime .card.fly .when{display:none}
+.card.lifted{opacity:.3;border-style:dashed}
+#pool{position:relative}
+.card.drag{position:absolute;left:0;top:0;z-index:50;margin:0;pointer-events:none;transform-origin:0 0;box-shadow:0 14px 30px rgba(60,70,40,.35);border-color:var(--yellow);cursor:grabbing}
+.slot.target{border:4px dashed #f0b82e;background:#fff8d6;color:#8a6400;animation:edge 1.4s ease-in-out infinite}
+.slot.target .sn::after{content:"ここへ";display:block;font-size:26px;font-weight:900;margin-top:4px}
+#road.over .slot.target{background:#ffe98a;border-style:solid;transform:scale(1.04)}
+.hand{position:fixed;left:0;top:0;z-index:58;font-size:56px;line-height:1;pointer-events:none;filter:drop-shadow(0 3px 3px rgba(0,0,0,.3));transition:transform 1.1s ease-in-out,opacity .3s}
 @media (prefers-reduced-motion:reduce){
  *{animation:none!important;transition-duration:.01s!important}
 }
@@ -375,7 +387,7 @@ body.notime .pool:not(.ro) .card .when{display:none}
   </section>
  </main>
 </div>
-<div id="credit">© 2026 ニルナーリ博士とヤクナーリくんのツールキッチン / ならべかえ v1.1</div>
+<div id="credit">© 2026 ニルナーリ博士とヤクナーリくんのツールキッチン / ならべかえ v1.2</div>
 
 <script>
 'use strict';
@@ -587,6 +599,7 @@ const sfx={
  done(){ [523,659,784,1047].forEach((f,i)=>tone(f,i*.15,.4,.15)); }
 };
 document.addEventListener("pointerdown",ensureAudio,{passive:true});
+document.addEventListener("dragstart",e=>e.preventDefault());
 document.addEventListener("touchstart",ensureAudio,{passive:true});
 
 /* 保存 */
@@ -629,13 +642,13 @@ function clearHint(){
  document.querySelectorAll(".hint").forEach(e=>e.classList.remove("hint"));
 }
 function cleanFlight(){
- document.querySelectorAll(".card.fly,.spk").forEach(e=>e.remove());
+ document.querySelectorAll(".card.fly,.card.drag,.spk,.hand").forEach(e=>e.remove()); D=null;
 }
 function armHint(){
  clearHint();
  if(screen!=="play") return;
  const e=epoch;
- hintT=setTimeout(()=>{ if(e!==epoch||screen!=="play"||busy) return; $("#p-qbar").classList.add("hint"); $("#pool").classList.add("hint"); },8000);
+ hintT=setTimeout(()=>{ if(e!==epoch||screen!=="play"||busy||D) return; $("#p-qbar").classList.add("hint"); $("#pool").classList.add("hint"); showHand(); },8000);
  hintT2=setTimeout(()=>{
   if(e!==epoch||screen!=="play"||!P||P.inRound>=P.roundLen) return;
   const want=P.s.rounds[P.ri][P.inRound];
@@ -822,7 +835,10 @@ function startRound(){
  $("#p-thead").classList.toggle("few",rc.length<=3);
  pool.innerHTML=P.order.map(ci=>cardHTML(P.si,ci,"play")).join("");
  pool.querySelectorAll(".card").forEach(b=>{
-  b.onclick=()=>{ onCard(b); };
+  b.onpointerdown=ev=>dragStart(ev,b);
+  b.onpointermove=dragMove;
+  b.onpointerup=ev=>dragEnd(ev,false);
+  b.onpointercancel=ev=>dragEnd(ev,true);
   b.onkeydown=ev=>{ if(ev.key==="Enter"||ev.key===" "){ ev.preventDefault(); onCard(b); } };
  });
  const road=$("#road"); road.style.setProperty("--n",rc.length);
@@ -834,6 +850,8 @@ function startRound(){
  $("#p-qbar").classList.remove("hint");
  renderLeft(); setQ(); renderProg(); armHint();
  fitPool(pool);
+ markTarget();
+ if(P.total===0) later(showHand,700);
 }
 function setQ(){
  const first=(P.total===0);
@@ -849,7 +867,7 @@ function renderLeft(){
 /* よみあげ：問いの文 → のこっている カードを、いまの ならびの じゅんに「いつ・どこで・なにを」 */
 function playSpeech(){
  let t=P.q+"。";
- $("#pool").querySelectorAll(".card:not(.gone)").forEach(el=>{
+ $("#pool").querySelectorAll(".card[data-i]:not(.gone)").forEach(el=>{
   const c=P.s.cards[+el.dataset.i]; t+=" "+cardSpeech(c,false,!showTime);
  });
  return t;
@@ -869,7 +887,7 @@ function wrong(el,want){
  sfx.soft();
  if(P.wrong>=2){
   const w=$("#pool").querySelector('.card[data-i="'+want+'"]'); if(w) w.classList.add("assist");
-  setPQ("ひかって"+S+"いる"+S+"カードを"+S+"おして"+S+"みよう","try");
+  setPQ("ひかって"+S+"いる"+S+"カードを"+S+"うごかそう","try");
  }else{
   setPQ(showTime?"もう"+S+"すこし"+S+"あと"+S+"だよ。じかんを"+S+"みて"+S+"みよう":"もう"+S+"すこし"+S+"あと"+S+"だよ。えと"+S+"ことばを"+S+"みて"+S+"みよう","try");
  }
@@ -880,42 +898,125 @@ function nudgePool(){
  if(busy||screen!=="play") return;
  const pool=$("#pool"); pool.classList.remove("sweep"); void pool.offsetWidth; pool.classList.add("sweep");
  setTimeout(()=>pool.classList.remove("sweep"),1400);
- setPQ("うえの"+S+"カードを"+S+"おして"+S+"みよう","try");
+ setPQ("うえの"+S+"カードを"+S+"ここへ"+S+"うごかそう","try");
  armHint();
 }
 /* 正解：音・ことば・色の変化は、タップと同じ処理の中で すぐ出す。入力を止めるのは カードが とぶ あいだだけ */
-function correct(el,ci){
+function correct(el,ci,dc){
  const c=P.s.cards[ci];
  busy=true; later(()=>{busy=false;},FLY);
  P.wrong=0;
  $("#pool").querySelectorAll(".assist").forEach(e=>e.classList.remove("assist"));
  el.classList.add("right");
  sfx.ok();
- const [x,y]=centerOf(el); burst(x,y,8);
  const slot=P.slots[P.inRound];
- const a=el.getBoundingClientRect(), b=slot.getBoundingClientRect();
- const clone=el.cloneNode(true); clone.classList.add("fly"); clone.removeAttribute("data-i"); clone.removeAttribute("tabindex"); clone.onclick=null; clone.onkeydown=null;
- clone.style.left=a.left+"px"; clone.style.top=a.top+"px"; clone.style.width=a.width+"px"; clone.style.height=a.height+"px";
- document.body.appendChild(clone);
+ const b=slot.getBoundingClientRect();
+ let clone;
+ if(dc){
+  clone=dc.clone; const k=dc.k, pr=dc.pr, w=el.offsetWidth, hh=el.offsetHeight, bw=b.width/k, bh=b.height/k, s2=Math.min(bw/w,bh/hh)*0.9;
+  const bx=(b.left-pr.left)/k, by=(b.top-pr.top)/k;
+  const [x,y]=centerOf(slot); burst(x,y,8);
+  clone.style.transition="transform .35s ease,opacity .35s ease";
+  requestAnimationFrame(()=>{ clone.style.transform="translate("+(bx+(bw-w*s2)/2)+"px,"+(by+(bh-hh*s2)/2)+"px) scale("+s2+")"; clone.style.opacity="0.15"; });
+  el.classList.remove("lifted");
+ }else{
+  const [x,y]=centerOf(el); burst(x,y,8);
+  const a=el.getBoundingClientRect();
+  clone=el.cloneNode(true); clone.classList.add("fly"); clone.removeAttribute("data-i"); clone.removeAttribute("tabindex"); clone.onclick=null; clone.onkeydown=null;
+  clone.style.left=a.left+"px"; clone.style.top=a.top+"px"; clone.style.width=a.width+"px"; clone.style.height=a.height+"px";
+  document.body.appendChild(clone);
+  const sc=Math.min(b.width/a.width,b.height/a.height)*0.9;
+  const dx=(b.left+b.width/2)-(a.left+a.width/2), dy=(b.top+b.height/2)-(a.top+a.height/2);
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{ clone.style.transform="translate("+dx+"px,"+dy+"px) scale("+sc+")"; clone.style.opacity="0.15"; }));
+ }
  el.classList.add("gone");
- const sc=Math.min(b.width/a.width,b.height/a.height)*0.9;
- const dx=(b.left+b.width/2)-(a.left+a.width/2), dy=(b.top+b.height/2)-(a.top+a.height/2);
- requestAnimationFrame(()=>requestAnimationFrame(()=>{ clone.style.transform="translate("+dx+"px,"+dy+"px) scale("+sc+")"; clone.style.opacity="0.15"; }));
  /* 状態はすぐ進める（見た目の着地だけ あとで）。とちゅうで 🏠 を おしても つづきから はじまるよう、すぐ ほぞん */
  const num=P.total+1;
  P.inRound++; P.total++;
  const endScene=(P.total>=SCENE_TOTAL());
  saveProg(endScene?{n:P.total,phase:"check",qi:0}:{n:P.total});
- slot.classList.add("pending");
+ slot.classList.add("pending"); slot.classList.remove("target");
  renderLeft(); renderProg();
  const endRound=(P.inRound>=P.roundLen);
  setQ();
  setPQ("そう！"+S+c.ok,"ok");
  if(!endRound) armHint();
- later(()=>{ clone.remove(); slotFill(slot,c,num); },FLY);
+ later(()=>{ clone.remove(); slotFill(slot,c,num); markTarget(); },FLY);
  if(endRound){
   later(()=>{ if(endScene) toCheck(0); else { P.ri++; P.inRound=0; startRound(); } },FLY+450);
  }
+}
+
+
+/* ===== ドラッグ：カードを ゆびで つまんで、したの 枠へ うごかす（タップでも おける） ===== */
+let D=null;
+function markTarget(){
+ if(!P||screen!=="play") return;
+ P.slots.forEach((s,k)=>s.classList.toggle("target",k===P.inRound&&!s.classList.contains("filled")&&!s.classList.contains("pending")));
+}
+function dragStart(ev,el){
+ if(D||busy||screen!=="play"||el.classList.contains("gone")) return;
+ if(ev.button>0) return;
+ D={el:el,id:ev.pointerId,x0:ev.clientX,y0:ev.clientY,on:false,clone:null};
+ try{ el.setPointerCapture(ev.pointerId); }catch(e){}
+}
+function dragMove(ev){
+ if(!D||ev.pointerId!==D.id) return;
+ if(!D.on){ if(Math.hypot(ev.clientX-D.x0,ev.clientY-D.y0)<10) return; if(busy){ D=null; return; } liftCard(); }
+ ev.preventDefault();
+ moveClone(ev.clientX,ev.clientY);
+ $("#road").classList.toggle("over",roadHit(ev.clientX,ev.clientY));
+}
+function liftCard(){
+ const el=D.el, pool=$("#pool"), r=el.getBoundingClientRect(), pr=pool.getBoundingClientRect();
+ const k=(pr.width/pool.offsetWidth)||1;
+ D.on=true; D.k=k; D.pr=pr; D.lx=el.offsetLeft; D.ly=el.offsetTop; D.ox=(D.x0-r.left)/k; D.oy=(D.y0-r.top)/k;
+ const c=el.cloneNode(true); c.className="card drag"; c.removeAttribute("data-i"); c.removeAttribute("tabindex"); c.removeAttribute("role");
+ c.style.width=el.offsetWidth+"px"; c.style.height=el.offsetHeight+"px";
+ pool.appendChild(c); D.clone=c; el.classList.add("lifted");
+ clearHint(); $("#p-qbar").classList.remove("hint"); $("#pool").classList.remove("hint");
+ document.querySelectorAll(".hand").forEach(e=>e.remove());
+ tone(440,0,.12,.06);
+ moveClone(D.x0,D.y0);
+}
+function moveClone(x,y){ D.clone.style.transform="translate("+((x-D.pr.left)/D.k-D.ox)+"px,"+((y-D.pr.top)/D.k-D.oy)+"px) scale(1.04)"; }
+function roadHit(x,y){ const r=$("#road").getBoundingClientRect(); return x>=r.left-20&&x<=r.right+20&&y>=r.top-40&&y<=r.bottom+30; }
+function dragEnd(ev,cancel){
+ if(!D||ev.pointerId!==D.id) return;
+ const d=D; D=null;
+ try{ d.el.releasePointerCapture(d.id); }catch(e){}
+ $("#road").classList.remove("over");
+ if(!d.on){ if(!cancel) onCard(d.el); return; }
+ const hit=!cancel&&roadHit(ev.clientX,ev.clientY);
+ if(!hit||busy||screen!=="play"||P.inRound>=P.roundLen){ backClone(d); armHint(); return; }
+ const ci=+d.el.dataset.i, want=P.s.rounds[P.ri][P.inRound];
+ clearHint(); $("#p-qbar").classList.remove("hint");
+ if(ci===want) correct(d.el,ci,d);
+ else{ backClone(d); later(()=>wrong(d.el,want),reduced?0:300); }
+}
+function backClone(d){
+ const c=d.clone; c.style.transition="transform .3s ease";
+ c.style.transform="translate("+d.lx+"px,"+d.ly+"px) scale(1)";
+ setTimeout(()=>{ c.remove(); d.el.classList.remove("lifted"); },reduced?0:300);
+}
+/* おてほん：ゆびが カードから 枠へ うごく */
+function showHand(){
+ if(screen!=="play"||!P||D||P.inRound>=P.roundLen) return;
+ const want=P.s.rounds[P.ri][P.inRound];
+ const card=$("#pool").querySelector('.card:not(.gone)'), slot=P.slots[P.inRound];
+ if(!card||!slot) return;
+ document.querySelectorAll(".hand").forEach(e=>e.remove());
+ const h=document.createElement("span"); h.className="hand"; h.textContent="👆"; h.setAttribute("aria-hidden","true");
+ const [x1,y1]=centerOf(card), [x2,y2]=centerOf(slot);
+ h.style.transform="translate("+(x1-20)+"px,"+(y1)+"px)"; document.body.appendChild(h);
+ const e=epoch; let n=0;
+ const go=()=>{ if(e!==epoch||D){ h.remove(); return; }
+  h.style.transition="none"; h.style.transform="translate("+(x1-20)+"px,"+y1+"px)"; h.style.opacity="1";
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{ h.style.transition=""; h.style.transform="translate("+(x2-20)+"px,"+(y2-10)+"px)"; }));
+  setTimeout(()=>{ if(++n<2) setTimeout(go,300); else { h.style.opacity="0"; setTimeout(()=>h.remove(),350); } },1300);
+ };
+ if(reduced){ h.style.transform="translate("+(x2-20)+"px,"+(y2-10)+"px)"; setTimeout(()=>h.remove(),1500); return; }
+ go();
 }
 
 /* ===== 4. たしかめ ===== */
