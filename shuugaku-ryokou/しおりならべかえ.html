@@ -255,6 +255,61 @@ main{flex:1;min-height:0;position:relative}
  .card.ro .key .lab{display:inline-block;flex:0 0 auto}
  .strip .card{flex-basis:224px}
 }
+
+/* v1.1：字を大きく・絵を大きく・じかんの ひょうじ きりかえ */
+.tgl{min-height:64px;border-radius:32px;border:3px solid var(--line);background:#fffdf6;font-size:26px;font-weight:800;padding:0 24px;color:#5b6a86;box-shadow:0 3px 0 #eadfc0;white-space:nowrap}
+.tgl b{color:#2b5d49}
+.tgl[aria-pressed="false"] b{color:#8a2f55}
+#st-tgl{margin-top:6px}
+body.notime .pool:not(.ro) .card .when{display:none}
+.q{font-size:40px}
+.node .nm{font-size:28px;line-height:1.7}
+.node .no{font-size:26px}
+.h1{font-size:44px}
+.lab{font-size:24px}
+.val{font-size:calc(28px + var(--z,0px))}
+.val.num{font-size:calc(36px + var(--z,0px))}
+.val.txt{font-size:calc(28px + var(--z,0px))}
+.slot .st{font-size:28px}
+.slot .sw{font-size:24px}
+.choice{font-size:32px}
+#c-qbar .q{font-size:36px}
+.card.ro .val{font-size:calc(26px + var(--z,0px))}
+.card.ro .val.num,.card.ro .val.txt{font-size:calc(28px + var(--z,0px))}
+.card.ro .key .val{font-size:calc(26px + var(--z,0px))}
+.big{font-size:64px}
+@media (orientation:landscape){
+ .card{gap:4px}
+ .pool:not(.ro) .ctop{flex:1 1 auto;min-height:96px}
+ .pool:not(.ro) .lab{font-size:20px;line-height:1.1}
+ .slot{height:112px}
+ body.notime .pool:not(.ro) .val{font-size:calc(30px + var(--z,0px))}
+ .pool.few:not(.ro) .val{font-size:calc(32px + var(--z,0px))}
+ .pool.few:not(.ro) .val.num{font-size:calc(40px + var(--z,0px))}
+ .pool.few:not(.ro) .val.txt{font-size:calc(34px + var(--z,0px))}
+ .pool.ro.few3 .card.ro .val{font-size:32px}
+ .pool.ro.few3 .card.ro .val.num,.pool.ro.few3 .card.ro .val.txt{font-size:36px}
+ .pool.ro.few3 .card.ro .key .val{font-size:30px}
+}
+@media (orientation:portrait){
+ .qbar .q{font-size:36px}
+ #p-thead{--pc:170px 140px minmax(0,1fr) minmax(0,1.3fr)}
+ .pool{--pc:170px 140px minmax(0,1fr) minmax(0,1.3fr)}
+ body.notime #p-thead,body.notime .pool{--pc:200px minmax(0,1fr) minmax(0,1.3fr)}
+ body.notime #p-thead .w{display:none}
+ body.notime .pool:not(.ro) .where{grid-column:2}
+ body.notime .pool:not(.ro) .what{grid-column:3}
+ .pool:not(.ro) .ctop .pic{width:auto}
+ .pool:not(.ro) .val{font-size:calc(30px + var(--z,0px))}
+ .pool:not(.ro) .val.num{font-size:calc(34px + var(--z,0px))}
+ .pool:not(.ro) .val.txt{font-size:calc(30px + var(--z,0px))}
+ .slot{height:150px}
+ .slot .st{font-size:24px}
+ .slot .sw{font-size:22px}
+ .choice{font-size:30px}
+ .h1{font-size:36px}
+ .node .nm{font-size:26px}
+}
 @media (prefers-reduced-motion:reduce){
  *{animation:none!important;transition-duration:.01s!important}
 }
@@ -271,12 +326,13 @@ main{flex:1;min-height:0;position:relative}
   <section id="s-start" class="screen">
    <div id="st-hero"></div>
    <h1 class="title">しおり　ならべかえ</h1>
-   <p class="sub-t">カードを　じかんの　じゅんに　ならべよう</p>
+   <p class="sub-t" id="st-sub">カードを　じゅんばんに　ならべよう</p>
    <div class="row" id="st-btns"></div>
+   <button class="tgl" id="st-tgl" type="button" aria-pressed="false"></button>
   </section>
 
   <section id="s-select" class="screen">
-   <div class="head"><h2 class="h1">ばめんを　えらぼう</h2><button class="listen" id="sel-listen" type="button">🔊 きく</button></div>
+   <div class="head"><h2 class="h1">ばめんを　えらぼう</h2><button class="listen" id="sel-listen" type="button">🔊 きく</button><button class="tgl" id="sel-tgl" type="button" aria-pressed="false"></button></div>
    <div class="board" id="board"></div>
   </section>
 
@@ -319,7 +375,7 @@ main{flex:1;min-height:0;position:relative}
   </section>
  </main>
 </div>
-<div id="credit">© 2026 ニルナーリ博士とヤクナーリくんのツールキッチン / ならべかえ v1.0</div>
+<div id="credit">© 2026 ニルナーリ博士とヤクナーリくんのツールキッチン / ならべかえ v1.1</div>
 
 <script>
 'use strict';
@@ -491,8 +547,8 @@ function toReading(s){
  s=s.replace(/^〜(.*)$/,"$1まで").replace(/〜/g," から ").replace(/　/g," ");
  return s;
 }
-function cardSpeech(c,withKey){
- let t="いつ、"+toReading(c.when)+"。どこで、"+toReading(c.where)+"。なにを、"+toReading(c.what)+"。";
+function cardSpeech(c,withKey,noWhen){
+ let t=(noWhen?"":"いつ、"+toReading(c.when)+"。")+"どこで、"+toReading(c.where)+"。なにを、"+toReading(c.what)+"。";
  if(withKey&&c.key) t+="だいじな こと、"+toReading(c.key)+"。";
  return t;
 }
@@ -550,6 +606,15 @@ try{
  }
 }catch(e){}
 function save(){ try{ localStorage.setItem(KEY,JSON.stringify({done,prog})); }catch(e){} }
+/* ならべかえの カードに じかんを だすか（先生が きめる。はじめは「なし」） */
+let showTime=false;
+try{ showTime=(localStorage.getItem(KEY+"-time")==="on"); }catch(e){}
+function applyTime(){
+ document.body.classList.toggle("notime",!showTime);
+ ["#st-tgl","#sel-tgl"].forEach(s=>{ const b=document.querySelector(s); if(!b) return; b.setAttribute("aria-pressed",showTime?"true":"false"); b.innerHTML="⏰ じかん："+(showTime?"<b>だす</b>":"<b>かくす</b>"); });
+ const sb=document.querySelector("#st-sub"); if(sb) sb.textContent=showTime?"カードを　じかんの　じゅんに　ならべよう":"カードを　じゅんばんに　ならべよう";
+}
+function toggleTime(){ showTime=!showTime; try{ localStorage.setItem(KEY+"-time",showTime?"on":"off"); }catch(e){} applyTime(); }
 const doneCount=()=>done.reduce((a,b)=>a+b,0);
 const nextIdx=()=>{ const i=done.indexOf(0); return i<0?6:i; };
 
@@ -649,7 +714,7 @@ function renderStart(){
  }else{
   h='<button class="btn pulse" id="b-go" type="button">はじめる</button>';
  }
- $("#st-btns").innerHTML=h;
+ $("#st-btns").innerHTML=h; applyTime();
  const go=$("#b-go"), ct=$("#b-cont"), rs=$("#b-reset"), yes=$("#b-yes"), no=$("#b-no");
  if(go) go.onclick=()=>{ if(busy) return; done=[0,0,0,0,0,0]; prog=null; save(); toSelect(); };
  if(ct) ct.onclick=()=>{ if(busy) return; if(prog) startScene(prog.si); else toSelect(); };
@@ -676,7 +741,7 @@ function toSelect(){
      '<span class="no">'+rb(sceneLabel(s))+'</span><span class="nm">'+rb(s.title)+'</span></button>';
   }
  }
- $("#board").innerHTML=h;
+ $("#board").innerHTML=h; applyTime();
  $("#board").querySelectorAll(".node").forEach(b=>{
   b.onclick=()=>{
    if(busy) return;
@@ -704,7 +769,14 @@ function overflowing(pool){
  return false;
 }
 function fitPool(pool){
- for(const z of [10,8,6,4,2,0]){ pool.style.setProperty("--z",z+"px"); if(!overflowing(pool)) return; }
+ const tops=[...pool.querySelectorAll(".card:not(.ro) .ctop")];
+ tops.forEach(t=>t.style.flex="");
+ for(const z of [8,6,4,2,0,-2,-4,-6]){ pool.style.setProperty("--z",z+"px"); if(!overflowing(pool)) break; }
+ /* よこむき：絵の 大きさを そろえる（いちばん ちいさい 絵に あわせる） */
+ if(tops.length>1 && matchMedia("(orientation:landscape)").matches){
+  const m=Math.min(...tops.map(t=>t.getBoundingClientRect().height));
+  if(m>0) tops.forEach(t=>t.style.flex="0 0 "+Math.floor(m)+"px");
+ }
 }
 window.addEventListener("resize",()=>{ if(screen==="play") fitPool($("#pool")); else if(screen==="check") fitPool($("#c-road")); });
 /* ===== 3. ならべかえ ===== */
@@ -778,7 +850,7 @@ function renderLeft(){
 function playSpeech(){
  let t=P.q+"。";
  $("#pool").querySelectorAll(".card:not(.gone)").forEach(el=>{
-  const c=P.s.cards[+el.dataset.i]; t+=" "+cardSpeech(c,false);
+  const c=P.s.cards[+el.dataset.i]; t+=" "+cardSpeech(c,false,!showTime);
  });
  return t;
 }
@@ -799,7 +871,7 @@ function wrong(el,want){
   const w=$("#pool").querySelector('.card[data-i="'+want+'"]'); if(w) w.classList.add("assist");
   setPQ("ひかって"+S+"いる"+S+"カードを"+S+"おして"+S+"みよう","try");
  }else{
-  setPQ("もう"+S+"すこし"+S+"あと"+S+"だよ。じかんを"+S+"みて"+S+"みよう","try");
+  setPQ(showTime?"もう"+S+"すこし"+S+"あと"+S+"だよ。じかんを"+S+"みて"+S+"みよう":"もう"+S+"すこし"+S+"あと"+S+"だよ。えと"+S+"ことばを"+S+"みて"+S+"みよう","try");
  }
  armHint();
 }
@@ -993,6 +1065,9 @@ $("#fi-l").onclick=()=>{ $("#strip").scrollBy({left:-460,behavior:reduced?"auto"
 $("#fi-r").onclick=()=>{ $("#strip").scrollBy({left:460,behavior:reduced?"auto":"smooth"}); };
 $("#fi-again").onclick=()=>{ if(busy) return; done=[0,0,0,0,0,0]; prog=null; save(); toSelect(); };
 
+$("#st-tgl").onclick=toggleTime;
+$("#sel-tgl").onclick=toggleTime;
+applyTime();
 toStart();
 </script>
 <script>
